@@ -171,18 +171,22 @@ func ScanModsDir(modsDir string) ([]InstalledMod, error) {
 }
 
 func findInfoJSON(dir string) string {
-	// Check exact casing first, then case-insensitive fallback for Linux.
-	direct := filepath.Join(dir, "Info.json")
-	if st, err := os.Stat(direct); err == nil && !st.IsDir() {
-		return direct
+	// Check Railroader 0.6+ Info.json first, then legacy Definition.json fallback.
+	for _, target := range []string{"Info.json", "Definition.json"} {
+		direct := filepath.Join(dir, target)
+		if st, err := os.Stat(direct); err == nil && !st.IsDir() {
+			return direct
+		}
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return ""
 	}
-	for _, e := range entries {
-		if !e.IsDir() && strings.EqualFold(e.Name(), "Info.json") {
-			return filepath.Join(dir, e.Name())
+	for _, target := range []string{"Info.json", "Definition.json"} {
+		for _, e := range entries {
+			if !e.IsDir() && strings.EqualFold(e.Name(), target) {
+				return filepath.Join(dir, e.Name())
+			}
 		}
 	}
 	return ""

@@ -143,4 +143,55 @@ func TestServerBootstrapAndSecurity(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"hasGitHubToken":true`) {
 		t.Fatalf("expected hasGitHubToken:true in response, got %s", rec.Body.String())
 	}
+
+	// 9. Import local-only mod (no Git URL) from Mods folder and toggle Disable -> Enable.
+	localModDir := filepath.Join(modsDir, "ThirdPartyPack")
+	if err := os.MkdirAll(localModDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localModDir, "Info.json"), []byte(`{"identifier":"thirdparty/pack","version":"1.2.3","name":"Third Party Pack"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	req = newLocalReq("POST", "/api/detected/import", []byte(`{"includeLocal":true,"folderName":"ThirdPartyPack"}`))
+	req.Header.Set("Origin", "http://127.0.0.1:17420")
+	req.Header.Set("X-Switchyard-Request", "1")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("import detected status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var impResp struct {
+		Result manager.ImportDetectedResult `json:"result"`
+		Mods   []manager.ModView            `json:"mods"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &impResp); err != nil {
+		t.Fatal(err)
+	}
+	if impResp.Result.ImportedLocal != 1 || len(impResp.Mods) != 1 || impResp.Mods[0].ResolvedProvider != "local" || impResp.Mods[0].Status != "local" {
+		t.Fatalf("unexpected local import result: %+v", impResp)
+	}
+	localID := impResp.Mods[0].ID
+
+	// Disable then re-enable the imported local mod.
+	req = newLocalReq("POST", "/api/mods/"+localID+"/disable", []byte(`{}`))
+	req.Header.Set("X-Switchyard-Request", "1")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable local mod failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(localModDir); !os.IsNotExist(err) {
+		t.Fatalf("expected ThirdPartyPack moved out of ModsDir when disabled")
+	}
+
+	req = newLocalReq("POST", "/api/mods/"+localID+"/enable", []byte(`{}`))
+	req.Header.Set("X-Switchyard-Request", "1")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("enable local mod failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(localModDir, "Info.json")); err != nil {
+		t.Fatalf("expected ThirdPartyPack restored to ModsDir when re-enabled")
+	}
 }

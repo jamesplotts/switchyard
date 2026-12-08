@@ -21,6 +21,7 @@ const (
 	ProviderGitLab = "gitlab"
 	ProviderGitea  = "gitea"
 	ProviderGit    = "git"
+	ProviderLocal  = "local"
 )
 
 // Channel constants.

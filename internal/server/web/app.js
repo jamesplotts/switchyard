@@ -99,6 +99,7 @@
       case 'github': return 'GitHub';
       case 'gitlab': return 'GitLab';
       case 'gitea': return 'Gitea';
+      case 'local': return 'Local';
       default: return 'Git';
     }
   }
@@ -260,6 +261,7 @@
     return state.mods.filter((m) => {
       if (state.filter === 'updates' && !m.hasUpdate) return false;
       if (state.filter === 'installed' && !m.installedVersion) return false;
+      if (state.filter === 'local' && m.resolvedProvider !== 'local') return false;
       if (state.filter === 'not_installed' && m.installedVersion) return false;
       if (state.filter === 'disabled' && (!m.installedVersion || m.enabled)) return false;
       if (q) {
@@ -322,9 +324,17 @@
         tags.push(`<span class="tag tag-pre" title="Updating to ${esc(m.latestVersion)} would break another enabled mod's version pin">📌 Pinned</span>`);
       }
 
+      const isLocal = m.resolvedProvider === 'local';
+
       // Version cell
       let verHtml = '';
-      if (m.installedVersion && m.hasUpdate) {
+      if (isLocal && m.installedVersion) {
+        verHtml = `
+          <div class="ver-stack">
+            <div class="ver-line"><span>${esc(m.installedVersion)}</span></div>
+            <span class="small muted">Local (unlinked)</span>
+          </div>`;
+      } else if (m.installedVersion && m.hasUpdate) {
         verHtml = `
           <div class="ver-stack">
             <div class="ver-line">
@@ -350,14 +360,17 @@
 
       // Release meta
       const sizeStr = formatBytes(m.latestAssetSize);
-      const releaseMeta = `
-        <div class="small">${esc(formatDate(m.latestPublishedAt))}</div>
-        <div class="small muted mono">${esc(sizeStr || (m.latestIsSourceZip ? 'source zip' : '—'))}</div>`;
+      const releaseMeta = isLocal
+        ? `<div class="small muted">Local install</div><div class="small muted">Link repo for updates</div>`
+        : `<div class="small">${esc(formatDate(m.latestPublishedAt))}</div>
+           <div class="small muted mono">${esc(sizeStr || (m.latestIsSourceZip ? 'source zip' : '—'))}</div>`;
 
       // Primary action button
       let primaryBtn = '';
       if (prog) {
         primaryBtn = `<button class="btn btn-secondary btn-sm" disabled>Working...</button>`;
+      } else if (isLocal) {
+        primaryBtn = `<button class="btn btn-secondary btn-sm" data-act="details" data-id="${esc(m.id)}">+ Link Repo</button>`;
       } else if (!m.installedVersion) {
         primaryBtn = `<button class="btn btn-primary btn-sm" data-act="install" data-id="${esc(m.id)}">⬇ Install</button>`;
       } else if (m.hasUpdate) {
@@ -365,6 +378,17 @@
       } else {
         primaryBtn = `<button class="btn btn-subtle btn-sm" data-act="install" data-id="${esc(m.id)}" title="Reinstall latest version">↻ Reinstall</button>`;
       }
+
+      const repoChipHtml = isLocal
+        ? `<span class="repo-chip">Local Mod</span>`
+        : `<a class="repo-chip" href="${esc(m.repoCanonicalUrl)}" target="_blank" rel="noopener">
+             <span>${esc(providerBadge(m.resolvedProvider))}:</span>
+             <span>${esc(m.repoDisplayPath)}</span>
+           </a>`;
+
+      const rightExtraBtn = isLocal
+        ? `<button class="btn btn-subtle btn-sm" data-find-local="${esc(m.identifier || m.displayName)}" title="Search GitHub for this mod">⌕</button>`
+        : `<button class="btn btn-subtle btn-sm" data-act="check" data-id="${esc(m.id)}" title="Check for updates now">↻</button>`;
 
       const progHtml = prog ? `
         <div class="progress-inline">
@@ -383,10 +407,7 @@
               ${tags.join('')}
             </div>
             <div class="mod-sub-row">
-              <a class="repo-chip" href="${esc(m.repoCanonicalUrl)}" target="_blank" rel="noopener">
-                <span>${esc(providerBadge(m.resolvedProvider))}:</span>
-                <span>${esc(m.repoDisplayPath)}</span>
-              </a>
+              ${repoChipHtml}
               ${m.author ? `<span>by ${esc(m.author)}</span>` : ''}
               ${m.installedFolder ? `<span class="mono muted">Mods/${esc(m.installedFolder)}</span>` : ''}
             </div>
@@ -399,7 +420,7 @@
             <div class="row-actions">
               ${primaryBtn}
               <button class="btn btn-secondary btn-sm" data-act="details" data-id="${esc(m.id)}">Details</button>
-              <button class="btn btn-subtle btn-sm" data-act="check" data-id="${esc(m.id)}" title="Check for updates now">↻</button>
+              ${rightExtraBtn}
             </div>
           </td>
         </tr>`;
@@ -427,7 +448,11 @@
       } else if (m.canRegisterRepo && m.detectedRepoUrl) {
         action = `<button class="btn btn-primary btn-sm" data-register-url="${esc(m.detectedRepoUrl)}">+ Track Git Repo</button>`;
       } else {
-        action = `<button class="btn btn-subtle btn-sm" data-manual-add="${esc(info.name || m.folderName)}">+ Link Repo...</button>`;
+        action = `
+          <div style="display:flex;gap:6px;justify-content:flex-end;">
+            <button class="btn btn-secondary btn-sm" data-import-local="${esc(m.folderName)}">+ Import Local</button>
+            <button class="btn btn-subtle btn-sm" data-manual-add="${esc(info.name || m.folderName)}">+ Link Repo...</button>
+          </div>`;
       }
 
       return `
@@ -610,24 +635,46 @@
           </div>`).join('')
       : '<div class="muted small">No backups yet. Switchyard automatically snapshots the previous version whenever you update a mod.</div>';
 
+    const isLocal = m.resolvedProvider === 'local';
+    const topActionRow = isLocal
+      ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+           <button class="btn btn-secondary btn-sm" data-find-dep="${esc(m.identifier || m.displayName)}">⌕ Find on GitHub</button>
+           ${m.installPath ? `<button class="btn btn-subtle btn-sm" data-open-path="${esc(m.installPath)}">📂 Open Folder</button>` : ''}
+         </div>`
+      : `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+           <button class="btn btn-primary btn-sm" data-act="install" data-id="${esc(m.id)}">${m.hasUpdate ? '⬆ Update to ' + esc(m.latestVersion) : m.installedVersion ? '↻ Reinstall Latest' : '⬇ Install ' + esc(m.latestVersion || '')}</button>
+           <a class="btn btn-secondary btn-sm" href="${esc(m.repoCanonicalUrl)}" target="_blank" rel="noopener">↗ Open Repo</a>
+           ${m.latestReleaseUrl ? `<a class="btn btn-secondary btn-sm" href="${esc(m.latestReleaseUrl)}" target="_blank" rel="noopener">↗ Release Page</a>` : ''}
+           ${m.installPath ? `<button class="btn btn-subtle btn-sm" data-open-path="${esc(m.installPath)}">📂 Open Folder</button>` : ''}
+         </div>`;
+
+    const linkRepoSection = isLocal
+      ? `<div class="drawer-section">
+           <h3>Link a Git Repository for Automatic Updates</h3>
+           <p class="hint mb-12">This mod was imported locally from <code>Mods/${esc(m.installedFolder)}</code>. Paste its GitHub, GitLab, or Codeberg URL to enable automatic update checks and 1-click updates.</p>
+           <form id="form-link-repo" data-mod-id="${esc(m.id)}">
+             <div class="input-with-btn">
+               <input type="text" name="repoUrl" required placeholder="https://github.com/author/mod-repo or author/repo" autocomplete="off" />
+               <button type="submit" class="btn btn-primary btn-sm">Link Repo</button>
+             </div>
+           </form>
+         </div>`
+      : '';
+
     $('#drawer-body').innerHTML = `
       <div class="drawer-section">
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
-          <button class="btn btn-primary btn-sm" data-act="install" data-id="${esc(m.id)}">${m.hasUpdate ? '⬆ Update to ' + esc(m.latestVersion) : m.installedVersion ? '↻ Reinstall Latest' : '⬇ Install ' + esc(m.latestVersion || '')}</button>
-          <a class="btn btn-secondary btn-sm" href="${esc(m.repoCanonicalUrl)}" target="_blank" rel="noopener">↗ Open Repo</a>
-          ${m.latestReleaseUrl ? `<a class="btn btn-secondary btn-sm" href="${esc(m.latestReleaseUrl)}" target="_blank" rel="noopener">↗ Release Page</a>` : ''}
-          ${m.installPath ? `<button class="btn btn-subtle btn-sm" data-open-path="${esc(m.installPath)}">📂 Open Folder</button>` : ''}
-        </div>
+        ${topActionRow}
         <div class="kv-grid">
           <span class="muted">Installed</span><span class="mono">${esc(m.installedVersion || 'Not installed')}</span>
-          <span class="muted">Latest Remote</span><span class="mono">${esc(m.latestVersion || 'Unknown')} ${m.latestPublishedAt ? '(' + esc(formatDate(m.latestPublishedAt)) + ')' : ''}</span>
-          <span class="muted">Release Asset</span><span class="mono small">${esc(m.latestAssetName || 'Git clone')} ${m.latestAssetSize ? '(' + formatBytes(m.latestAssetSize) + ')' : ''}</span>
+          <span class="muted">Latest Remote</span><span class="mono">${isLocal ? 'Not linked to Git' : esc(m.latestVersion || 'Unknown') + (m.latestPublishedAt ? ' (' + esc(formatDate(m.latestPublishedAt)) + ')' : '')}</span>
+          <span class="muted">Release Asset</span><span class="mono small">${isLocal ? '—' : esc(m.latestAssetName || 'Git clone') + (m.latestAssetSize ? ' (' + formatBytes(m.latestAssetSize) + ')' : '')}</span>
           <span class="muted">Install Folder</span><span class="mono small">${esc(m.installPath || '—')}</span>
           <span class="muted">Last Checked</span><span class="small">${m.lastCheckedAt ? esc(formatDate(m.lastCheckedAt) + ' ' + formatTime(m.lastCheckedAt)) : 'Never'}</span>
         </div>
         ${m.description ? `<p class="small muted mt-12">${esc(m.description)}</p>` : ''}
       </div>
 
+      ${linkRepoSection}
       ${conflictsSection}
 
       <div class="drawer-section">
@@ -1052,9 +1099,48 @@
   });
 
   $('#mod-tbody').addEventListener('click', (e) => {
+    const findBtn = e.target.closest('[data-find-local]');
+    if (findBtn) {
+      runDiscoverDependency(findBtn.dataset.findLocal);
+      return;
+    }
     const btn = e.target.closest('[data-act]');
     if (!btn) return;
     handleModAction(btn.dataset.act, btn.dataset.id);
+  });
+
+  async function importFromModsFolder(includeLocal, folderName = '') {
+    try {
+      const data = await api('/api/detected/import', {
+        method: 'POST',
+        body: JSON.stringify({ includeLocal, folderName }),
+      });
+      state.mods = data.mods || state.mods;
+      if (data.detected) {
+        state.detected = data.detected;
+        $('#nav-detected-count').textContent = String(state.detected.length);
+      }
+      renderAll();
+      renderDetected();
+      const r = data.result || {};
+      const total = (r.importedGit || 0) + (r.importedLocal || 0);
+      if (total === 0) {
+        toast('All detected mods are already in Switchyard.', 'info');
+      } else {
+        toast(`Imported ${r.importedGit || 0} Git-tracked + ${r.importedLocal || 0} local mod(s)!`, 'success');
+      }
+    } catch (err) {
+      toast('Import failed: ' + err.message, 'error');
+    }
+  }
+
+  $('#btn-empty-scan').addEventListener('click', async () => {
+    const btn = $('#btn-empty-scan');
+    btn.disabled = true;
+    btn.textContent = 'Scanning & Importing...';
+    await importFromModsFolder(true);
+    btn.disabled = false;
+    btn.textContent = '📂 Scan & Import from Railroader/Mods';
   });
 
   $('#btn-add-repo').addEventListener('click', () => {
@@ -1264,6 +1350,25 @@
   });
 
   $('#drawer-body').addEventListener('submit', async (e) => {
+    const linkForm = e.target.closest('#form-link-repo');
+    if (linkForm) {
+      e.preventDefault();
+      const id = linkForm.dataset.modId;
+      const repoUrl = linkForm.querySelector('[name="repoUrl"]').value.trim();
+      if (!repoUrl) return;
+      try {
+        const res = await api(`/api/mods/${encodeURIComponent(id)}/link-repo`, {
+          method: 'POST',
+          body: JSON.stringify({ repoUrl }),
+        });
+        await refreshMods();
+        toast(`Linked ${res.displayName} to ${res.repoDisplayPath}!`, 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      return;
+    }
+
     const form = e.target.closest('#form-mod-cfg');
     if (!form) return;
     e.preventDefault();
@@ -1292,8 +1397,30 @@
   $('#btn-rescan-detected').addEventListener('click', loadDetected);
   $('#btn-detected-open').addEventListener('click', () => openModsFolder());
   $('#btn-open-mods-dir').addEventListener('click', () => openModsFolder());
+  $('#btn-import-all-detected').addEventListener('click', async () => {
+    const btn = $('#btn-import-all-detected');
+    btn.disabled = true;
+    btn.textContent = 'Importing...';
+    await importFromModsFolder(true);
+    btn.disabled = false;
+    btn.textContent = '⬇ Import All to Switchyard';
+  });
+  $('#btn-import-git-detected').addEventListener('click', async () => {
+    const btn = $('#btn-import-git-detected');
+    btn.disabled = true;
+    btn.textContent = 'Tracking...';
+    await importFromModsFolder(false);
+    btn.disabled = false;
+    btn.textContent = '+ Track Git Mods Only';
+  });
 
   $('#detected-tbody').addEventListener('click', async (e) => {
+    const impLocalBtn = e.target.closest('[data-import-local]');
+    if (impLocalBtn) {
+      impLocalBtn.disabled = true;
+      await importFromModsFolder(true, impLocalBtn.dataset.importLocal);
+      return;
+    }
     const regBtn = e.target.closest('[data-register-url]');
     if (regBtn) {
       regBtn.disabled = true;

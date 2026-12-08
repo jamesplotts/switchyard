@@ -126,6 +126,7 @@
             <button class="pill active" data-filter="all">All</button>
             <button class="pill" data-filter="updates">Updates</button>
             <button class="pill" data-filter="installed">Installed</button>
+            <button class="pill" data-filter="local">Local (Unlinked)</button>
             <button class="pill" data-filter="not_installed">Not Installed</button>
             <button class="pill" data-filter="disabled">Disabled</button>
           </div>
@@ -147,11 +148,12 @@
           </table>
           <div class="empty-state hidden" id="mods-empty">
             <div class="empty-ico">🛤</div>
-            <h3>No Git mod repositories registered yet</h3>
-            <p>Click <strong>+ Register Git Repo</strong> to add a Railroader mod repository (like <code>jamesplotts/conductor</code>), or check <strong>Mods Folder</strong> to link already-installed mods.</p>
-            <div class="empty-actions">
-              <button class="btn btn-primary" id="btn-empty-add">+ Register Git Repo</button>
-              <button class="btn btn-secondary" id="btn-empty-import">Bulk Import URLs / Pack</button>
+            <h3>No mods in Switchyard yet</h3>
+            <p>Scan your installed <code>Railroader/Mods</code> folder to import everything automatically, register a Git repo directly, or browse <strong>Discover</strong> on GitHub.</p>
+            <div class="empty-actions" style="flex-wrap:wrap;">
+              <button class="btn btn-primary" id="btn-empty-scan">📂 Scan &amp; Import from Railroader/Mods</button>
+              <button class="btn btn-secondary" id="btn-empty-add">+ Register Git Repo</button>
+              <button class="btn btn-subtle" id="btn-empty-import">Bulk Import URLs / Pack</button>
             </div>
           </div>
         </div>
@@ -203,10 +205,12 @@
         <header class="view-header">
           <div>
             <h1>Railroader Mods Folder</h1>
-            <p class="subtitle">All mods currently found in <code id="detected-dir-label">—</code>. Link any unmanaged mod with a Git repo URL in one click.</p>
+            <p class="subtitle">All mods currently found in <code id="detected-dir-label">—</code>. Import them all into Switchyard in one click.</p>
           </div>
           <div class="header-actions">
-            <button class="btn btn-secondary" id="btn-rescan-detected">↻ Rescan Folder</button>
+            <button class="btn btn-primary" id="btn-import-all-detected">⬇ Import All to Switchyard</button>
+            <button class="btn btn-secondary" id="btn-import-git-detected">+ Track Git Mods Only</button>
+            <button class="btn btn-subtle" id="btn-rescan-detected">↻ Rescan</button>
             <button class="btn btn-subtle" id="btn-detected-open">📂 Open Folder</button>
           </div>
         </header>

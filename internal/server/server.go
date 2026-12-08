@@ -112,9 +112,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/mods/{id}/enable", s.handleEnableMod)
 	s.mux.HandleFunc("POST /api/mods/{id}/disable", s.handleDisableMod)
 	s.mux.HandleFunc("POST /api/mods/{id}/uninstall", s.handleUninstallMod)
+	s.mux.HandleFunc("POST /api/mods/{id}/link-repo", s.handleLinkRepo)
 	s.mux.HandleFunc("GET /api/mods/{id}/backups", s.handleListBackups)
 	s.mux.HandleFunc("POST /api/mods/{id}/rollback", s.handleRollbackMod)
 	s.mux.HandleFunc("GET /api/detected", s.handleDetected)
+	s.mux.HandleFunc("POST /api/detected/import", s.handleImportDetected)
 	s.mux.HandleFunc("GET /api/discover/github", s.handleDiscoverGitHub)
 	s.mux.HandleFunc("GET /api/discover/dependency", s.handleDiscoverDependency)
 	s.mux.HandleFunc("GET /api/pack/export", s.handleExportPack)
@@ -385,6 +387,44 @@ func (s *Server) handleDetected(w http.ResponseWriter, r *http.Request) {
 		"modsDir": s.mgr.Store().Settings().ModsDir,
 		"mods":    mods,
 	})
+}
+
+func (s *Server) handleImportDetected(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IncludeLocal bool   `json:"includeLocal"`
+		FolderName   string `json:"folderName"`
+	}
+	_ = decodeJSON(r, &body)
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	res, err := s.mgr.ImportFromModsFolder(ctx, body.IncludeLocal, body.FolderName)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	detected, _ := s.mgr.ScanInstalledMods()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"result":   res,
+		"mods":     s.mgr.ListModViews(),
+		"detected": detected,
+	})
+}
+
+func (s *Server) handleLinkRepo(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req manager.RegisterRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	v, err := s.mgr.LinkRepo(ctx, id, req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
 }
 
 func (s *Server) handleExportPack(w http.ResponseWriter, r *http.Request) {

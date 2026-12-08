@@ -246,14 +246,23 @@ func (m *Manager) buildOneView(
 	byID map[string]modinfo.InstalledMod,
 	regByID map[string]config.ModSource,
 ) ModView {
-	ref, refErr := forge.ParseRepoURL(mod.RepoURL, mod.Provider)
+	isLocal := mod.Provider == forge.ProviderLocal || strings.TrimSpace(mod.RepoURL) == ""
+	var ref forge.RepoRef
+	var refErr error
 	displayPath := mod.RepoURL
 	canonicalURL := mod.RepoURL
 	resolvedProv := mod.Provider
-	if refErr == nil {
-		displayPath = ref.DisplayPath
-		canonicalURL = ref.CanonicalURL
-		resolvedProv = ref.Provider
+	if isLocal {
+		displayPath = "Local (no Git repo linked)"
+		canonicalURL = ""
+		resolvedProv = forge.ProviderLocal
+	} else {
+		ref, refErr = forge.ParseRepoURL(mod.RepoURL, mod.Provider)
+		if refErr == nil {
+			displayPath = ref.DisplayPath
+			canonicalURL = ref.CanonicalURL
+			resolvedProv = ref.Provider
+		}
 	}
 
 	// Sync live disk presence so manually deleted or updated folders are accurately reflected.
@@ -298,15 +307,18 @@ func (m *Manager) buildOneView(
 	if displayName == "" {
 		displayName = mod.Name
 	}
-	if displayName == "" && refErr == nil {
+	if displayName == "" && !isLocal && refErr == nil {
 		displayName = ref.Repo
+	}
+	if displayName == "" {
+		displayName = mod.InstalledFolder
 	}
 	if displayName == "" {
 		displayName = mod.RepoURL
 	}
 
 	hasUpdate := false
-	if mod.InstalledVersion != "" && mod.LatestVersion != "" {
+	if !isLocal && mod.InstalledVersion != "" && mod.LatestVersion != "" {
 		hasUpdate = modinfo.IsNewer(mod.InstalledVersion, mod.LatestVersion)
 	}
 
@@ -318,6 +330,8 @@ func (m *Manager) buildOneView(
 		status = "not_installed"
 	case !mod.Enabled:
 		status = "disabled"
+	case isLocal:
+		status = "local"
 	case hasUpdate:
 		status = "update_available"
 	case mod.LastError != "":
@@ -437,6 +451,9 @@ func (m *Manager) RegisterMod(ctx context.Context, req RegisterRequest) (*ModVie
 
 	// Prevent duplicate registration of the same canonical repo URL.
 	for _, existing := range m.store.ListMods() {
+		if existing.Provider == forge.ProviderLocal || strings.TrimSpace(existing.RepoURL) == "" {
+			continue
+		}
 		if eRef, err := forge.ParseRepoURL(existing.RepoURL, existing.Provider); err == nil {
 			if strings.EqualFold(eRef.CanonicalURL, ref.CanonicalURL) {
 				return nil, fmt.Errorf("repository %s is already registered", ref.DisplayPath)
@@ -603,6 +620,9 @@ func (m *Manager) CheckOne(ctx context.Context, id string) (*ModView, error) {
 	if !ok {
 		return nil, fmt.Errorf("mod %q not found", id)
 	}
+	if mod.Provider == forge.ProviderLocal || strings.TrimSpace(mod.RepoURL) == "" {
+		return m.GetModView(id)
+	}
 	m.emit(Event{
 		Type:    "progress",
 		ModID:   id,
@@ -637,17 +657,23 @@ func (m *Manager) CheckOne(ctx context.Context, id string) (*ModView, error) {
 	return m.GetModView(id)
 }
 
-// CheckAll checks all registered repositories concurrently (bounded worker pool).
+// CheckAll checks all registered Git repositories concurrently (bounded worker pool).
 func (m *Manager) CheckAll(ctx context.Context) []ModView {
 	mods := m.store.ListMods()
-	if len(mods) == 0 {
-		return []ModView{}
+	var gitMods []config.ModSource
+	for _, mod := range mods {
+		if mod.Provider != forge.ProviderLocal && strings.TrimSpace(mod.RepoURL) != "" {
+			gitMods = append(gitMods, mod)
+		}
 	}
-	m.logEvent("info", "", fmt.Sprintf("Checking %d registered repositories for updates...", len(mods)))
+	if len(gitMods) == 0 {
+		return m.ListModViews()
+	}
+	m.logEvent("info", "", fmt.Sprintf("Checking %d registered repositories for updates...", len(gitMods)))
 
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
-	for _, mod := range mods {
+	for _, mod := range gitMods {
 		wg.Add(1)
 		go func(id string) {
 			defer wg.Done()
@@ -683,6 +709,9 @@ func (m *Manager) InstallOrUpdate(ctx context.Context, id string) (*ModView, err
 	mod, ok := m.store.GetMod(id)
 	if !ok {
 		return nil, fmt.Errorf("mod %q not found", id)
+	}
+	if mod.Provider == forge.ProviderLocal || strings.TrimSpace(mod.RepoURL) == "" {
+		return nil, fmt.Errorf("this is a local mod with no Git repository linked yet — link a Git repo first to check or install updates")
 	}
 
 	// Refresh latest release metadata first if missing or stale.
@@ -1058,11 +1087,161 @@ func (m *Manager) ScanInstalledMods() ([]DetectedModView, error) {
 	return out, nil
 }
 
+// ImportDetectedResult summarizes scanning Railroader's Mods folder and importing mods into Switchyard.
+type ImportDetectedResult struct {
+	ImportedGit   int      `json:"importedGit"`
+	ImportedLocal int      `json:"importedLocal"`
+	Skipped       int      `json:"skipped"`
+	Errors        []string `json:"errors,omitempty"`
+}
+
+// ImportFromModsFolder scans Railroader's Mods directory and adds unmanaged mods to Switchyard.
+// Mods whose Info.json contains a GitHub/GitLab/Codeberg URL are registered as Git-tracked mods;
+// when includeLocal is true, remaining mods without a Git URL are added as managed Local mods
+// (supporting Enable/Disable, dependency checks, and linking a Git repo later).
+// If singleFolder is non-empty, only that folder is imported.
+func (m *Manager) ImportFromModsFolder(ctx context.Context, includeLocal bool, singleFolder string) (ImportDetectedResult, error) {
+	var res ImportDetectedResult
+	detected, err := m.ScanInstalledMods()
+	if err != nil {
+		return res, err
+	}
+
+	singleFolder = strings.TrimSpace(singleFolder)
+	for _, dm := range detected {
+		if singleFolder != "" && !strings.EqualFold(dm.FolderName, singleFolder) {
+			continue
+		}
+		if dm.ManagedBy != "" {
+			res.Skipped++
+			continue
+		}
+
+		// If Info.json declares a supported Git repository URL, register and track it directly.
+		if dm.CanRegisterRepo && dm.DetectedRepoURL != "" {
+			_, err := m.RegisterMod(ctx, RegisterRequest{
+				RepoURL:    dm.DetectedRepoURL,
+				InstallNow: false,
+			})
+			if err != nil {
+				if strings.Contains(err.Error(), "already registered") {
+					res.Skipped++
+				} else {
+					res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", dm.FolderName, err))
+				}
+				continue
+			}
+			res.ImportedGit++
+			continue
+		}
+
+		if !includeLocal {
+			res.Skipped++
+			continue
+		}
+
+		// Import as a managed Local mod (no Git repo linked yet).
+		name := strings.TrimSpace(dm.Info.Name)
+		if name == "" {
+			name = dm.FolderName
+		}
+		ver := strings.TrimSpace(dm.Info.Version)
+		if ver == "" {
+			ver = "local"
+		}
+		mod := config.ModSource{
+			ID:                newID(),
+			Provider:          forge.ProviderLocal,
+			RepoURL:           "",
+			Channel:           forge.ChannelRelease,
+			PreserveUserFiles: true,
+			Name:              name,
+			Identifier:        dm.Info.EffectiveID(),
+			Author:            dm.Info.Author,
+			Description:       dm.Info.Description,
+			IsDLL:             dm.HasDLL,
+			Dependencies:      dm.Info.Dependencies.Required,
+			OptionalDeps:      dm.Info.Dependencies.Optional,
+			IncompatibleDeps:  dm.Info.Dependencies.Incompatible,
+			Enabled:           true,
+			InstalledVersion:  ver,
+			InstalledFolder:   dm.FolderName,
+			InstalledAt:       time.Now().UTC().Format(time.RFC3339),
+			AddedAt:           time.Now().UTC().Format(time.RFC3339),
+		}
+		if err := m.store.UpsertMod(mod); err != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", dm.FolderName, err))
+			continue
+		}
+		res.ImportedLocal++
+	}
+
+	if res.ImportedGit > 0 || res.ImportedLocal > 0 {
+		m.logEvent("success", "", fmt.Sprintf("Imported %d Git-tracked and %d local mod(s) from Railroader Mods folder.", res.ImportedGit, res.ImportedLocal))
+		m.notifyChanged("")
+	}
+	return res, nil
+}
+
+// LinkRepo attaches a Git repository URL to an existing local/unlinked mod so Switchyard
+// can check and install updates for it going forward.
+func (m *Manager) LinkRepo(ctx context.Context, id string, req RegisterRequest) (*ModView, error) {
+	if _, ok := m.store.GetMod(id); !ok {
+		return nil, fmt.Errorf("mod %q not found", id)
+	}
+	ref, err := forge.ParseRepoURL(req.RepoURL, req.Provider)
+	if err != nil {
+		return nil, err
+	}
+
+	// Prevent duplicating another registered repo.
+	for _, existing := range m.store.ListMods() {
+		if existing.ID == id || existing.Provider == forge.ProviderLocal || strings.TrimSpace(existing.RepoURL) == "" {
+			continue
+		}
+		if eRef, err := forge.ParseRepoURL(existing.RepoURL, existing.Provider); err == nil {
+			if strings.EqualFold(eRef.CanonicalURL, ref.CanonicalURL) {
+				return nil, fmt.Errorf("repository %s is already registered by %s", ref.DisplayPath, existing.Name)
+			}
+		}
+	}
+
+	provider := req.Provider
+	if provider == "" {
+		provider = forge.ProviderAuto
+	}
+	channel := req.Channel
+	if channel == "" {
+		channel = forge.ChannelRelease
+	}
+	repoURL := ref.CanonicalURL
+	if ref.Provider == forge.ProviderGit {
+		repoURL = ref.CloneURL
+	}
+
+	_, _, err = m.store.UpdateMod(id, func(cur *config.ModSource) {
+		cur.RepoURL = repoURL
+		cur.Provider = provider
+		cur.Channel = channel
+		cur.Branch = strings.TrimSpace(req.Branch)
+		cur.AssetFilter = strings.TrimSpace(req.AssetFilter)
+		cur.LastError = ""
+	})
+	if err != nil {
+		return nil, err
+	}
+	m.logEvent("info", id, fmt.Sprintf("Linked local mod to repository %s", ref.DisplayPath))
+	return m.CheckOne(ctx, id)
+}
+
 // ExportPack produces a portable JSON pack of all registered Git sources.
 func (m *Manager) ExportPack() PackExport {
 	mods := m.store.ListMods()
 	sources := make([]PackSource, 0, len(mods))
 	for _, mod := range mods {
+		if mod.Provider == forge.ProviderLocal || strings.TrimSpace(mod.RepoURL) == "" {
+			continue
+		}
 		sources = append(sources, PackSource{
 			Name:        mod.Name,
 			RepoURL:     mod.RepoURL,
