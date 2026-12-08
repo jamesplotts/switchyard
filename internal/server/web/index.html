@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Switchyard — Railroader Git Mod Manager</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Navigation Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="favicon.svg" alt="" class="brand-icon" />
+        <div class="brand-text">
+          <div class="brand-name">SWITCHYARD</div>
+          <div class="brand-sub">Railroader Git Mod Manager</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-view="mods">
+          <span class="nav-ico">⊞</span>
+          <span>Mods</span>
+          <span class="nav-badge hidden" id="nav-updates-badge">0</span>
+        </button>
+        <button class="nav-item" data-view="discover">
+          <span class="nav-ico">⌕</span>
+          <span>Discover</span>
+        </button>
+        <button class="nav-item" data-view="detected">
+          <span class="nav-ico">▤</span>
+          <span>Mods Folder</span>
+          <span class="nav-pill" id="nav-detected-count">—</span>
+        </button>
+        <button class="nav-item" data-view="logs">
+          <span class="nav-ico">≡</span>
+          <span>Activity Log</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-ico">⚙</span>
+          <span>Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-actions">
+        <button class="btn btn-subtle btn-block" id="btn-open-mods-dir" title="Open Railroader Mods folder in file manager">
+          <span>📂 Open Mods Folder</span>
+        </button>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="footer-row">
+          <span class="muted">Mods Dir</span>
+          <span class="status-dot" id="sidebar-dir-dot" title="Mods directory status"></span>
+        </div>
+        <div class="footer-path" id="sidebar-mods-path" title="">Not configured</div>
+        <div class="footer-row mt-8">
+          <span class="muted" id="sidebar-rate">GitHub API: —</span>
+          <span class="muted mono" id="sidebar-version">v0.1.0</span>
+        </div>
+        <button class="btn-link-muted mt-8" id="btn-quit-app" title="Stop Switchyard server">Quit Switchyard</button>
+      </div>
+    </aside>
+
+    <!-- Compact Top Bar for Handheld / Narrow Screens (<= 960px) -->
+    <header class="mobile-topbar">
+      <div class="mobile-brand">
+        <img src="favicon.svg" alt="" class="brand-icon-sm" />
+        <span class="brand-name">SWITCHYARD</span>
+      </div>
+      <nav class="mobile-nav">
+        <button class="nav-item active" data-view="mods">Mods <span class="nav-badge hidden" id="mobile-updates-badge">0</span></button>
+        <button class="nav-item" data-view="discover">Discover</button>
+        <button class="nav-item" data-view="detected">Folder</button>
+        <button class="nav-item" data-view="logs">Log</button>
+        <button class="nav-item" data-view="settings">Settings</button>
+      </nav>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="main">
+      <!-- MODS VIEW -->
+      <section class="view active" id="view-mods">
+        <header class="view-header">
+          <div>
+            <h1>Registered Mod Repositories</h1>
+            <p class="subtitle">Track GitHub, GitLab, Codeberg/Gitea, or Git repos and install updates directly into Railroader.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-primary" id="btn-add-repo">+ Register Git Repo</button>
+            <button class="btn btn-secondary" id="btn-check-all">↻ Check All</button>
+            <button class="btn btn-accent hidden" id="btn-update-all">⬆ Update All (<span id="update-all-count">0</span>)</button>
+            <button class="btn btn-subtle" id="btn-import-export">⇅ Import / Export</button>
+          </div>
+        </header>
+
+        <!-- Stats Strip -->
+        <div class="stats-strip">
+          <div class="stat-card">
+            <div class="stat-label">Registered Repos</div>
+            <div class="stat-value" id="stat-total">0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Installed &amp; Enabled</div>
+            <div class="stat-value text-green" id="stat-enabled">0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Updates Available</div>
+            <div class="stat-value text-amber" id="stat-updates">0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Disabled / Not Installed</div>
+            <div class="stat-value text-muted" id="stat-inactive">0</div>
+          </div>
+        </div>
+
+        <!-- Filter Bar -->
+        <div class="filter-bar">
+          <div class="search-wrap">
+            <span class="search-ico">⌕</span>
+            <input type="search" id="mod-search" placeholder="Filter by mod name, author, identifier, or repo..." autocomplete="off" />
+          </div>
+          <div class="filter-pills" id="filter-pills">
+            <button class="pill active" data-filter="all">All</button>
+            <button class="pill" data-filter="updates">Updates</button>
+            <button class="pill" data-filter="installed">Installed</button>
+            <button class="pill" data-filter="not_installed">Not Installed</button>
+            <button class="pill" data-filter="disabled">Disabled</button>
+          </div>
+        </div>
+
+        <!-- Mod Table -->
+        <div class="table-card">
+          <table class="mod-table" id="mod-table">
+            <thead>
+              <tr>
+                <th class="col-state">State</th>
+                <th class="col-mod">Mod &amp; Source Repository</th>
+                <th class="col-ver">Installed → Latest</th>
+                <th class="col-meta">Release</th>
+                <th class="col-actions">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="mod-tbody"></tbody>
+          </table>
+          <div class="empty-state hidden" id="mods-empty">
+            <div class="empty-ico">🛤</div>
+            <h3>No Git mod repositories registered yet</h3>
+            <p>Click <strong>+ Register Git Repo</strong> to add a Railroader mod repository (like <code>jamesplotts/conductor</code>), or check <strong>Mods Folder</strong> to link already-installed mods.</p>
+            <div class="empty-actions">
+              <button class="btn btn-primary" id="btn-empty-add">+ Register Git Repo</button>
+              <button class="btn btn-secondary" id="btn-empty-import">Bulk Import URLs / Pack</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- DISCOVER ON GITHUB VIEW -->
+      <section class="view" id="view-discover">
+        <header class="view-header">
+          <div>
+            <h1>Discover Railroader Mods on GitHub</h1>
+            <p class="subtitle">Search public GitHub repositories for open-source Railroader mods and register or install them in one click.</p>
+          </div>
+        </header>
+
+        <form class="discover-bar" id="discover-form">
+          <div class="search-wrap" style="max-width:none;flex:1 1 260px;">
+            <span class="search-ico">⌕</span>
+            <input type="search" id="discover-query" placeholder="Search mods (e.g. passenger, whittier, livery, stock, UI) — leave blank for all..." autocomplete="off" />
+          </div>
+          <select id="discover-sort" class="discover-select">
+            <option value="updated">Recently Updated</option>
+            <option value="stars">Most Stars</option>
+            <option value="best">Best Match</option>
+          </select>
+          <button type="submit" class="btn btn-primary" id="btn-discover-search">Search GitHub</button>
+        </form>
+
+        <div class="filter-bar">
+          <div class="filter-pills" id="discover-modes">
+            <button type="button" class="pill active" data-mode="all">All Railroader Mods</button>
+            <button type="button" class="pill" data-mode="mow">Railroader 0.6 / MoW</button>
+            <button type="button" class="pill" data-mode="topic">Topic: railroader-mod</button>
+          </div>
+          <div class="small muted mono" id="discover-meta"></div>
+        </div>
+
+        <div id="discover-banner" class="probe-box hidden"></div>
+        <div class="discover-grid" id="discover-grid"></div>
+
+        <div class="discover-pager hidden" id="discover-pager">
+          <button class="btn btn-secondary btn-sm" id="btn-discover-prev">← Previous</button>
+          <span class="small muted mono" id="discover-page-label">Page 1</span>
+          <button class="btn btn-secondary btn-sm" id="btn-discover-next">Next →</button>
+        </div>
+      </section>
+
+      <!-- DETECTED MODS FOLDER VIEW -->
+      <section class="view" id="view-detected">
+        <header class="view-header">
+          <div>
+            <h1>Railroader Mods Folder</h1>
+            <p class="subtitle">All mods currently found in <code id="detected-dir-label">—</code>. Link any unmanaged mod with a Git repo URL in one click.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-secondary" id="btn-rescan-detected">↻ Rescan Folder</button>
+            <button class="btn btn-subtle" id="btn-detected-open">📂 Open Folder</button>
+          </div>
+        </header>
+
+        <div class="table-card">
+          <table class="mod-table">
+            <thead>
+              <tr>
+                <th>Folder / Mod Name</th>
+                <th>Identifier</th>
+                <th>Version</th>
+                <th>Type</th>
+                <th>Switchyard Status</th>
+                <th class="col-actions">Action</th>
+              </tr>
+            </thead>
+            <tbody id="detected-tbody"></tbody>
+          </table>
+          <div class="empty-state hidden" id="detected-empty">
+            <div class="empty-ico">📂</div>
+            <h3>No mods found in Railroader Mods folder</h3>
+            <p>Install a mod from a registered Git repo, or verify your Railroader Mods path under <strong>Settings</strong>.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ACTIVITY LOG VIEW -->
+      <section class="view" id="view-logs">
+        <header class="view-header">
+          <div>
+            <h1>Activity Log</h1>
+            <p class="subtitle">Live trace of update checks, downloads, extractions, installs, and rollbacks.</p>
+          </div>
+        </header>
+        <div class="log-card" id="log-list"></div>
+      </section>
+
+      <!-- SETTINGS VIEW -->
+      <section class="view" id="view-settings">
+        <header class="view-header">
+          <div>
+            <h1>Settings</h1>
+            <p class="subtitle">Configure your Railroader Mods directory, API tokens, and backup behavior.</p>
+          </div>
+        </header>
+
+        <form id="settings-form" class="settings-grid">
+          <div class="panel">
+            <h2>Railroader Installation</h2>
+            <div class="field">
+              <label for="set-mods-dir">Railroader Mods Directory</label>
+              <input type="text" id="set-mods-dir" placeholder="e.g. C:\Users\You\Documents\Railroader\Mods" />
+              <div class="hint">Where Switchyard installs and manages mod folders containing <code>Info.json</code>.</div>
+            </div>
+            <div class="field">
+              <label>Auto-Detected Paths</label>
+              <div id="detected-paths-list" class="detected-paths"></div>
+            </div>
+            <div class="field-row">
+              <label class="checkbox-label">
+                <input type="checkbox" id="set-check-startup" />
+                <span>Automatically check all repositories for updates when opening Switchyard</span>
+              </label>
+            </div>
+            <div class="field mt-12">
+              <label for="set-max-backups">Backups Retained Per Mod (for Rollback)</label>
+              <input type="number" id="set-max-backups" min="1" max="50" value="5" style="max-width: 120px" />
+            </div>
+          </div>
+
+          <div class="panel">
+            <h2>API Tokens (Optional)</h2>
+            <p class="hint mb-12">Tokens are stored locally in Switchyard's config directory. Adding a GitHub token increases the rate limit from 60/hr to 5,000/hr and enables private repositories.</p>
+
+            <div class="field">
+              <label for="set-gh-token">GitHub Personal Access Token <span class="token-status" id="status-gh-token"></span></label>
+              <div class="token-row">
+                <input type="password" id="set-gh-token" placeholder="ghp_... (leave blank to keep existing)" autocomplete="off" />
+                <button type="button" class="btn btn-subtle btn-sm" id="clear-gh-token">Clear</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="set-gl-token">GitLab Private Token <span class="token-status" id="status-gl-token"></span></label>
+              <div class="token-row">
+                <input type="password" id="set-gl-token" placeholder="glpat-... (leave blank to keep existing)" autocomplete="off" />
+                <button type="button" class="btn btn-subtle btn-sm" id="clear-gl-token">Clear</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="set-gt-token">Gitea / Codeberg Token <span class="token-status" id="status-gt-token"></span></label>
+              <div class="token-row">
+                <input type="password" id="set-gt-token" placeholder="Token (leave blank to keep existing)" autocomplete="off" />
+                <button type="button" class="btn btn-subtle btn-sm" id="clear-gt-token">Clear</button>
+              </div>
+            </div>
+
+            <div class="field mt-12">
+              <label>Switchyard Data &amp; Staging Directory</label>
+              <div class="mono muted small" id="set-data-dir">—</div>
+            </div>
+          </div>
+
+          <div class="panel" style="grid-column: 1 / -1;">
+            <h2>Desktop &amp; App Menu Integration</h2>
+            <p class="hint mb-12">Install Switchyard into your user Applications / Start Menu and optionally place a Switchyard icon on your Desktop.</p>
+            <div id="app-install-status" class="small muted mono mb-12">Checking shortcut status...</div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+              <button type="button" class="btn btn-secondary" id="btn-install-shortcuts">✦ Install App Menu &amp; Desktop Icon</button>
+              <button type="button" class="btn btn-subtle" id="btn-install-menu-only">Install App Menu Only</button>
+              <button type="button" class="btn btn-danger hidden" id="btn-uninstall-shortcuts">Remove Shortcuts</button>
+            </div>
+          </div>
+
+          <div class="settings-footer">
+            <button type="submit" class="btn btn-primary">Save Settings</button>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <!-- REGISTER GIT REPO MODAL -->
+  <div class="modal-backdrop hidden" id="modal-add">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>Register Git Mod Repository</h2>
+        <button class="icon-btn" data-close="modal-add">✕</button>
+      </div>
+      <form id="form-add-repo">
+        <div class="modal-body">
+          <div class="field">
+            <label for="add-url">Repository URL or GitHub <code>owner/repo</code></label>
+            <div class="input-with-btn">
+              <input type="text" id="add-url" required placeholder="https://github.com/jamesplotts/conductor or jamesplotts/conductor" autocomplete="off" />
+              <button type="button" class="btn btn-secondary" id="btn-probe-repo">Preview</button>
+            </div>
+            <div class="hint">Supports GitHub, GitLab, Codeberg/Gitea, and generic Git URLs (HTTPS or SSH).</div>
+          </div>
+
+          <div id="probe-result" class="probe-box hidden"></div>
+
+          <details class="advanced-box">
+            <summary>Advanced Options (Channel, Branch, Asset Filter)</summary>
+            <div class="advanced-grid">
+              <div class="field">
+                <label for="add-provider">Host Provider</label>
+                <select id="add-provider">
+                  <option value="auto">Auto-detect</option>
+                  <option value="github">GitHub</option>
+                  <option value="gitlab">GitLab</option>
+                  <option value="gitea">Gitea / Forgejo / Codeberg</option>
+                  <option value="git">Generic Git (CLI)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="add-channel">Update Channel</label>
+                <select id="add-channel">
+                  <option value="release">Latest Stable Release</option>
+                  <option value="prerelease">Include Pre-releases</option>
+                  <option value="branch">Track Git Branch</option>
+                </select>
+              </div>
+              <div class="field hidden" id="add-branch-wrap">
+                <label for="add-branch">Branch Name</label>
+                <input type="text" id="add-branch" placeholder="main" />
+              </div>
+              <div class="field">
+                <label for="add-asset-filter">Asset Filter (optional)</label>
+                <input type="text" id="add-asset-filter" placeholder="e.g. *.zip or *MoW*" />
+              </div>
+              <div class="field">
+                <label for="add-custom-name">Display Name Override (optional)</label>
+                <input type="text" id="add-custom-name" placeholder="Uses Info.json name if blank" />
+              </div>
+            </div>
+          </details>
+
+          <label class="checkbox-label mt-12">
+            <input type="checkbox" id="add-install-now" checked />
+            <span>Download and install immediately after registering</span>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-subtle" data-close="modal-add">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-submit-add">Register Repository</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- BULK IMPORT / EXPORT MODAL -->
+  <div class="modal-backdrop hidden" id="modal-import">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>Import / Export Mod Sources</h2>
+        <button class="icon-btn" data-close="modal-import">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="export-row">
+          <div>
+            <strong>Export Current List</strong>
+            <div class="hint">Download a portable <code>switchyard-mods-pack.json</code> to back up or share your registered Git repos.</div>
+          </div>
+          <a class="btn btn-secondary" href="/api/pack/export" download="switchyard-mods-pack.json">⬇ Export Pack JSON</a>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="field">
+          <label for="import-text">Bulk Import Repo URLs or JSON Pack</label>
+          <textarea id="import-text" rows="8" placeholder="Paste one Git repo URL per line:&#10;https://github.com/jamesplotts/conductor&#10;https://github.com/jamesplotts/ela-meat-packing&#10;&#10;...or paste a switchyard-mods-pack.json or railroader-mods mods.json!"></textarea>
+        </div>
+        <div id="import-feedback" class="probe-box hidden"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-subtle" data-close="modal-import">Close</button>
+        <button type="button" class="btn btn-primary" id="btn-run-import">Import Repositories</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MOD DETAILS SLIDE-OVER DRAWER -->
+  <div class="drawer-backdrop hidden" id="drawer-backdrop"></div>
+  <aside class="drawer hidden" id="mod-drawer">
+    <div class="drawer-header">
+      <div>
+        <h2 id="drawer-title">Mod Details</h2>
+        <div class="muted small mono" id="drawer-sub"></div>
+      </div>
+      <button class="icon-btn" id="btn-close-drawer">✕</button>
+    </div>
+    <div class="drawer-body" id="drawer-body"></div>
+  </aside>
+
+  <!-- TOAST CONTAINER -->
+  <div class="toast-stack" id="toast-stack"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

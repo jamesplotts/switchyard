@@ -1,0 +1,5 @@
+dist/
+switchyard
+switchyard.exe
+*.log
+.DS_Store

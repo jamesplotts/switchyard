@@ -1,0 +1,222 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"runtime"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"switchyard/internal/appinstall"
+	"switchyard/internal/config"
+	"switchyard/internal/manager"
+	"switchyard/internal/server"
+)
+
+var version = "0.1.0"
+
+func main() {
+	portFlag := flag.Int("port", 17420, "Localhost HTTP port (0 = auto)")
+	noBrowser := flag.Bool("no-browser", false, "Do not automatically open the UI in your browser")
+	modsDirFlag := flag.String("mods-dir", "", "Override Railroader Mods directory path")
+	dataDirFlag := flag.String("data-dir", "", "Override Switchyard config/staging directory")
+	cliCheck := flag.Bool("check", false, "Headless CLI: check all registered mod repos for updates and exit")
+	cliUpdateAll := flag.Bool("update-all", false, "Headless CLI: check and install all available mod updates and exit")
+	cliAdd := flag.String("add", "", "Headless CLI: register a Git repository URL (and exit)")
+	cliInstall := flag.Bool("install", false, "Used with --add: install immediately after registering")
+	installApp := flag.Bool("install-app", false, "Install Switchyard binary + App Menu & Desktop shortcut and exit")
+	uninstallApp := flag.Bool("uninstall-app", false, "Remove Switchyard App Menu & Desktop shortcuts and exit")
+	noDesktop := flag.Bool("no-desktop", false, "Used with --install-app: skip creating a Desktop icon")
+	showVersion := flag.Bool("version", false, "Print version and exit")
+	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("Switchyard %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
+		return
+	}
+
+	if *installApp {
+		st, err := appinstall.Install(!*noDesktop)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "switchyard: shortcut install failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("Switchyard installed!")
+		if st.InstalledBinary != "" {
+			fmt.Printf("  Binary:   %s\n", st.InstalledBinary)
+		}
+		if st.MenuShortcut != "" {
+			fmt.Printf("  App Menu: %s\n", st.MenuShortcut)
+		}
+		if st.DesktopShortcut != "" {
+			fmt.Printf("  Desktop:  %s\n", st.DesktopShortcut)
+		}
+		return
+	}
+
+	if *uninstallApp {
+		if _, err := appinstall.Uninstall(); err != nil {
+			fmt.Fprintf(os.Stderr, "switchyard: uninstall failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("Removed Switchyard App Menu & Desktop shortcuts.")
+		return
+	}
+
+	store, err := config.OpenStore(*dataDirFlag, *modsDirFlag)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "switchyard: failed to initialize store: %v\n", err)
+		os.Exit(1)
+	}
+	mgr := manager.New(store)
+
+	// Headless CLI commands.
+	if *cliAdd != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		v, err := mgr.RegisterMod(ctx, manager.RegisterRequest{
+			RepoURL:    *cliAdd,
+			InstallNow: *cliInstall,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("Registered %s (%s) — latest: %s, installed: %s\n",
+			v.DisplayName, v.RepoDisplayPath, emptyDash(v.LatestVersion), emptyDash(v.InstalledVersion))
+		return
+	}
+
+	if *cliCheck || *cliUpdateAll {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		views := mgr.CheckAll(ctx)
+		printModTable(views)
+		if *cliUpdateAll {
+			res := mgr.UpdateAll(ctx)
+			fmt.Printf("\nUpdated: %d, Skipped (pinned): %d, Failed: %d\n", res.Updated, len(res.SkippedPinned), res.Failed)
+			for _, name := range res.SkippedPinned {
+				fmt.Printf("  skipped (pinned by another mod): %s\n", name)
+			}
+			for _, e := range res.Errors {
+				fmt.Fprintf(os.Stderr, "  error: %s\n", e)
+			}
+			if res.Failed > 0 {
+				os.Exit(1)
+			}
+		}
+		return
+	}
+
+	// Start local HTTP server (if Switchyard is already running on the target port, just reopen the browser tab).
+	addr := fmt.Sprintf("127.0.0.1:%d", *portFlag)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil && *portFlag != 0 {
+		existingURL := "http://" + addr
+		if isSwitchyardRunning(existingURL) {
+			if !*noBrowser {
+				_ = openBrowser(existingURL)
+			}
+			fmt.Printf("Switchyard is already running at %s\n", existingURL)
+			return
+		}
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "switchyard: failed to bind local HTTP server: %v\n", err)
+		os.Exit(1)
+	}
+
+	url := "http://" + ln.Addr().String()
+	quitCh := make(chan struct{}, 1)
+	triggerQuit := func() {
+		select {
+		case quitCh <- struct{}{}:
+		default:
+		}
+	}
+
+	srv := &http.Server{
+		Handler:           server.New(mgr, version, triggerQuit),
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+
+	go func() {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			fmt.Fprintf(os.Stderr, "switchyard: server error: %v\n", err)
+			triggerQuit()
+		}
+	}()
+
+	fmt.Printf("Switchyard v%s running at %s\n", version, url)
+	fmt.Printf("Railroader Mods Dir: %s\n", emptyDash(store.Settings().ModsDir))
+	fmt.Println("Press Ctrl+C (or click Quit Switchyard in the UI) to stop.")
+
+	if !*noBrowser {
+		_ = openBrowser(url)
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+
+	select {
+	case <-sigCh:
+	case <-quitCh:
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(ctx)
+}
+
+func printModTable(views []manager.ModView) {
+	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "MOD\tREPO\tINSTALLED\tLATEST\tSTATUS")
+	for _, v := range views {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
+			v.DisplayName,
+			v.RepoDisplayPath,
+			emptyDash(v.InstalledVersion),
+			emptyDash(v.LatestVersion),
+			v.Status,
+		)
+	}
+	_ = tw.Flush()
+}
+
+func emptyDash(s string) string {
+	if s == "" {
+		return "—"
+	}
+	return s
+}
+
+func isSwitchyardRunning(baseURL string) bool {
+	c := &http.Client{Timeout: 400 * time.Millisecond}
+	resp, err := c.Get(baseURL + "/api/bootstrap")
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+func openBrowser(url string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	case "darwin":
+		cmd = exec.Command("open", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	return cmd.Start()
+}

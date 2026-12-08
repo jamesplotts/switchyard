@@ -1,0 +1,146 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"switchyard/internal/config"
+	"switchyard/internal/manager"
+)
+
+func newLocalReq(method, target string, body []byte) *http.Request {
+	var r *http.Request
+	if body != nil {
+		r = httptest.NewRequest(method, "http://127.0.0.1:17420"+target, bytes.NewReader(body))
+	} else {
+		r = httptest.NewRequest(method, "http://127.0.0.1:17420"+target, nil)
+	}
+	r.Host = "127.0.0.1:17420"
+	return r
+}
+
+func TestServerBootstrapAndSecurity(t *testing.T) {
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "data")
+	modsDir := filepath.Join(base, "Mods")
+
+	// Seed a sample unmanaged mod inside ModsDir with a GitHub url in Info.json.
+	sampleDir := filepath.Join(modsDir, "Conductor")
+	if err := os.MkdirAll(sampleDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	infoJSON := `{"identifier":"jamesplotts/conductor","version":"0.2.12","name":"Conductor","author":"jamesplotts","url":"https://github.com/jamesplotts/conductor","assemblies":["Conductor.dll"]}`
+	if err := os.WriteFile(filepath.Join(sampleDir, "Info.json"), []byte(infoJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := config.OpenStore(dataDir, modsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := manager.New(store)
+	srv := New(mgr, "0.1.0-test", nil)
+
+	// 1. Embedded index.html serves cleanly with defensive headers.
+	req := newLocalReq("GET", "/", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "SWITCHYARD") {
+		t.Fatalf("expected embedded index.html, got status %d", rec.Code)
+	}
+	if rec.Header().Get("X-Frame-Options") != "DENY" || rec.Header().Get("Content-Security-Policy") == "" {
+		t.Fatalf("missing security headers: %+v", rec.Header())
+	}
+
+	// 2. DNS rebinding check: reject non-loopback Host header even on GET.
+	rebindReq := httptest.NewRequest("GET", "http://evil.example.com:17420/api/bootstrap", nil)
+	rebindReq.Host = "evil.example.com:17420"
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, rebindReq)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for DNS rebinding Host, got %d", rec.Code)
+	}
+
+	// 3. Bootstrap endpoint returns settings & version.
+	req = newLocalReq("GET", "/api/bootstrap", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bootstrap status = %d", rec.Code)
+	}
+	var boot map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &boot); err != nil {
+		t.Fatal(err)
+	}
+	if boot["version"] != "0.1.0-test" {
+		t.Fatalf("unexpected version: %v", boot["version"])
+	}
+
+	// 4. Detected endpoint finds unmanaged Conductor mod and marks it registerable.
+	req = newLocalReq("GET", "/api/detected", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detected status = %d", rec.Code)
+	}
+	var det struct {
+		Mods []manager.DetectedModView `json:"mods"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &det); err != nil {
+		t.Fatal(err)
+	}
+	if len(det.Mods) != 1 || !det.Mods[0].CanRegisterRepo || det.Mods[0].DetectedRepoURL != "https://github.com/jamesplotts/conductor" {
+		t.Fatalf("unexpected detected mods: %+v", det.Mods)
+	}
+
+	// 5. Mutating POST without X-Switchyard-Request custom header is rejected (blocks HTML form CSRF).
+	req = newLocalReq("POST", "/api/mods/check-all", []byte(`{}`))
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without X-Switchyard-Request header, got %d", rec.Code)
+	}
+
+	// 6. Cross-origin Origin header is rejected even with custom header.
+	req = newLocalReq("POST", "/api/mods/check-all", []byte(`{}`))
+	req.Header.Set("Origin", "https://evil.example.com")
+	req.Header.Set("X-Switchyard-Request", "1")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin POST, got %d", rec.Code)
+	}
+
+	// 7. Cross-site Sec-Fetch-Site is rejected.
+	req = newLocalReq("POST", "/api/mods/check-all", []byte(`{}`))
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.Header.Set("X-Switchyard-Request", "1")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-site Sec-Fetch-Site, got %d", rec.Code)
+	}
+
+	// 8. Legitimate localhost settings update succeeds and masks tokens.
+	req = newLocalReq("PUT", "/api/settings", []byte(`{"githubToken":"ghp_supersecret"}`))
+	req.Header.Set("Origin", "http://127.0.0.1:17420")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("X-Switchyard-Request", "1")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("settings PUT status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "ghp_supersecret") {
+		t.Fatalf("settings response leaked raw GitHub token!")
+	}
+	if !strings.Contains(rec.Body.String(), `"hasGitHubToken":true`) {
+		t.Fatalf("expected hasGitHubToken:true in response, got %s", rec.Body.String())
+	}
+}

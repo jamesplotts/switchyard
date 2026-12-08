@@ -1,0 +1,1411 @@
+(() => {
+  'use strict';
+
+  const state = {
+    version: 'dev',
+    settings: {},
+    system: {},
+    appInstall: {},
+    mods: [],
+    detected: [],
+    logs: [],
+    filter: 'all',
+    search: '',
+    activeView: 'mods',
+    drawerModId: null,
+    progress: {}, // modId -> { phase, percent, message }
+    clearTokens: { gh: false, gl: false, gt: false },
+    discover: {
+      loaded: false,
+      loading: false,
+      query: '',
+      mode: 'all',
+      sort: 'updated',
+      page: 1,
+      depLookup: '',
+      results: null,
+      error: '',
+    },
+  };
+
+  // --- Helpers ---
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+  function esc(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatBytes(bytes) {
+    if (!bytes || bytes <= 0) return '';
+    if (bytes >= 1 << 20) return (bytes / (1 << 20)).toFixed(1) + ' MB';
+    if (bytes >= 1 << 10) return (bytes / (1 << 10)).toFixed(1) + ' KB';
+    return bytes + ' B';
+  }
+
+  function formatDate(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  }
+
+  function formatTime(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString(undefined, { hour12: false });
+  }
+
+  function renderMarkdown(md) {
+    if (!md || !md.trim()) return '<p class="muted">No release notes provided.</p>';
+    const lines = esc(md).replace(/\r\n/g, '\n').split('\n');
+    let html = '';
+    let inList = false;
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) {
+        if (inList) { html += '</ul>'; inList = false; }
+        continue;
+      }
+      const fmt = (txt) => txt
+        .replace(/`([^`]+)`/g, '<code>$1</code>')
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+
+      if (/^#{1,4}\s+/.test(line)) {
+        if (inList) { html += '</ul>'; inList = false; }
+        html += `<h4>${fmt(line.replace(/^#{1,4}\s+/, ''))}</h4>`;
+      } else if (/^[-*+]\s+/.test(line)) {
+        if (!inList) { html += '<ul>'; inList = true; }
+        html += `<li>${fmt(line.replace(/^[-*+]\s+/, ''))}</li>`;
+      } else {
+        if (inList) { html += '</ul>'; inList = false; }
+        html += `<p>${fmt(line)}</p>`;
+      }
+    }
+    if (inList) html += '</ul>';
+    return html;
+  }
+
+  function providerBadge(p) {
+    switch (p) {
+      case 'github': return 'GitHub';
+      case 'gitlab': return 'GitLab';
+      case 'gitea': return 'Gitea';
+      default: return 'Git';
+    }
+  }
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      ...opts,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Switchyard-Request': '1',
+        ...(opts.headers || {}),
+      },
+    });
+    let data = {};
+    try { data = await res.json(); } catch (_) {}
+    if (!res.ok) {
+      throw new Error(data.error || `Request failed (${res.status})`);
+    }
+    return data;
+  }
+
+  function toast(msg, kind = 'info') {
+    const el = document.createElement('div');
+    el.className = `toast ${kind}`;
+    el.textContent = msg;
+    $('#toast-stack').appendChild(el);
+    setTimeout(() => el.remove(), 4200);
+  }
+
+  // --- Bootstrap & SSE ---
+  async function bootstrap() {
+    try {
+      const data = await api('/api/bootstrap');
+      state.version = data.version || '0.1.0';
+      state.settings = data.settings || {};
+      state.system = data.system || {};
+      state.appInstall = data.appInstall || {};
+      state.mods = data.mods || [];
+      state.logs = data.logs || [];
+      renderAll();
+      connectSSE();
+      loadDetected();
+
+      if (state.settings.checkOnStartup && state.mods.length > 0) {
+        checkAllMods(true);
+      }
+    } catch (err) {
+      toast('Failed to load Switchyard: ' + err.message, 'error');
+    }
+  }
+
+  function connectSSE() {
+    const es = new EventSource('/api/events');
+    es.onmessage = (evt) => {
+      try {
+        const ev = JSON.parse(evt.data);
+        if (ev.type === 'progress' && ev.modId) {
+          if (ev.phase === 'done' || ev.phase === 'error') {
+            delete state.progress[ev.modId];
+          } else {
+            state.progress[ev.modId] = {
+              phase: ev.phase,
+              percent: ev.percent || 0,
+              message: ev.message || '',
+            };
+          }
+          renderModTable();
+        } else if (ev.type === 'log') {
+          state.logs.unshift(ev);
+          if (state.logs.length > 200) state.logs.length = 200;
+          if (state.activeView === 'logs') renderLogs();
+        } else if (ev.type === 'state_changed') {
+          refreshMods();
+        }
+      } catch (_) {}
+    };
+  }
+
+  async function refreshMods() {
+    try {
+      const data = await api('/api/mods');
+      state.mods = data.mods || [];
+      if (data.system) state.system = data.system;
+      renderSidebar();
+      renderStats();
+      renderModTable();
+      if (state.drawerModId) renderDrawer(state.drawerModId);
+    } catch (_) {}
+  }
+
+  async function loadDetected() {
+    try {
+      const data = await api('/api/detected');
+      state.detected = data.mods || [];
+      $('#nav-detected-count').textContent = String(state.detected.length);
+      $('#detected-dir-label').textContent = data.modsDir || 'Not configured';
+      renderDetected();
+    } catch (_) {}
+  }
+
+  // --- Rendering ---
+  function renderAll() {
+    renderSidebar();
+    renderStats();
+    renderModTable();
+    renderSettings();
+    renderLogs();
+  }
+
+  function renderSidebar() {
+    $('#sidebar-version').textContent = 'v' + state.version;
+    const dir = state.settings.modsDir || '';
+    $('#sidebar-mods-path').textContent = dir || 'Not configured';
+    $('#sidebar-mods-path').title = dir;
+    const dot = $('#sidebar-dir-dot');
+    dot.className = 'status-dot ' + (dir ? 'ok' : 'warn');
+
+    const rate = state.system?.githubRate;
+    if (rate && rate.limit > 0) {
+      $('#sidebar-rate').textContent = `GitHub API: ${rate.remaining}/${rate.limit}`;
+    } else {
+      $('#sidebar-rate').textContent = state.settings.hasGitHubToken ? 'GitHub: Token set' : 'GitHub: Unauth (60/hr)';
+    }
+
+    const updates = state.mods.filter((m) => m.hasUpdate).length;
+    for (const badge of [$('#nav-updates-badge'), $('#mobile-updates-badge')]) {
+      if (!badge) continue;
+      if (updates > 0) {
+        badge.textContent = String(updates);
+        badge.classList.remove('hidden');
+      } else {
+        badge.classList.add('hidden');
+      }
+    }
+  }
+
+  function renderStats() {
+    const total = state.mods.length;
+    const enabled = state.mods.filter((m) => m.installedVersion && m.enabled).length;
+    const updates = state.mods.filter((m) => m.hasUpdate).length;
+    const inactive = state.mods.filter((m) => !m.installedVersion || !m.enabled).length;
+
+    $('#stat-total').textContent = String(total);
+    $('#stat-enabled').textContent = String(enabled);
+    $('#stat-updates').textContent = String(updates);
+    $('#stat-inactive').textContent = String(inactive);
+
+    const btnAll = $('#btn-update-all');
+    if (updates > 0) {
+      $('#update-all-count').textContent = String(updates);
+      btnAll.classList.remove('hidden');
+    } else {
+      btnAll.classList.add('hidden');
+    }
+  }
+
+  function filteredMods() {
+    const q = state.search.trim().toLowerCase();
+    return state.mods.filter((m) => {
+      if (state.filter === 'updates' && !m.hasUpdate) return false;
+      if (state.filter === 'installed' && !m.installedVersion) return false;
+      if (state.filter === 'not_installed' && m.installedVersion) return false;
+      if (state.filter === 'disabled' && (!m.installedVersion || m.enabled)) return false;
+      if (q) {
+        const hay = [m.displayName, m.name, m.author, m.identifier, m.repoDisplayPath, m.installedFolder]
+          .filter(Boolean).join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderModTable() {
+    const tbody = $('#mod-tbody');
+    const empty = $('#mods-empty');
+    const list = filteredMods();
+
+    if (state.mods.length === 0) {
+      tbody.innerHTML = '';
+      empty.classList.remove('hidden');
+      return;
+    }
+    empty.classList.add('hidden');
+
+    if (list.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="5" class="muted" style="text-align:center;padding:28px;">No mods match the current filter.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = list.map((m) => {
+      const prog = state.progress[m.id];
+      const rowClasses = [];
+      if (m.hasUpdate) rowClasses.push('row-update');
+      if (m.installedVersion && !m.enabled) rowClasses.push('row-disabled');
+
+      // State pill
+      let stateHtml = '';
+      if (!m.installedVersion) {
+        stateHtml = `<span class="state-btn state-uninstalled">Not Installed</span>`;
+      } else if (m.enabled) {
+        stateHtml = `<button class="state-btn state-enabled" data-act="disable" data-id="${esc(m.id)}" title="Click to disable (moves mod to staging)">● Enabled</button>`;
+      } else {
+        stateHtml = `<button class="state-btn state-disabled" data-act="enable" data-id="${esc(m.id)}" title="Click to enable (moves mod back to Railroader/Mods)">○ Disabled</button>`;
+      }
+
+      // Tags
+      const tags = [];
+      if (m.installedVersion) {
+        tags.push(m.isDll ? `<span class="tag tag-dll">DLL</span>` : `<span class="tag tag-data">Data</span>`);
+      }
+      if (m.latestIsPrerelease) {
+        tags.push(`<span class="tag tag-pre">Pre</span>`);
+      }
+      if (m.activeConflictsCount > 0) {
+        tags.push(`<span class="tag tag-warn" title="${m.activeConflictsCount} active incompatible mod conflict(s)">⚠ Conflict</span>`);
+      }
+      if (m.missingDepsCount > 0) {
+        tags.push(`<span class="tag tag-warn" title="Missing ${m.missingDepsCount} required dependency(s)">⚠ ${m.missingDepsCount} dep</span>`);
+      }
+      if (m.updateBreaksDeps) {
+        tags.push(`<span class="tag tag-pre" title="Updating to ${esc(m.latestVersion)} would break another enabled mod's version pin">📌 Pinned</span>`);
+      }
+
+      // Version cell
+      let verHtml = '';
+      if (m.installedVersion && m.hasUpdate) {
+        verHtml = `
+          <div class="ver-stack">
+            <div class="ver-line">
+              <span class="muted">${esc(m.installedVersion)}</span>
+              <span class="ver-arrow">→</span>
+              <span class="ver-new">${esc(m.latestVersion)}</span>
+            </div>
+            <span class="ver-badge-update">Update Available</span>
+          </div>`;
+      } else if (m.installedVersion) {
+        verHtml = `
+          <div class="ver-stack">
+            <div class="ver-line"><span class="ver-ok">✓ ${esc(m.installedVersion)}</span></div>
+            <span class="small muted">Up to date</span>
+          </div>`;
+      } else {
+        verHtml = `
+          <div class="ver-stack">
+            <div class="ver-line"><span class="muted">Latest: ${esc(m.latestVersion || '—')}</span></div>
+            <span class="small muted">Not installed</span>
+          </div>`;
+      }
+
+      // Release meta
+      const sizeStr = formatBytes(m.latestAssetSize);
+      const releaseMeta = `
+        <div class="small">${esc(formatDate(m.latestPublishedAt))}</div>
+        <div class="small muted mono">${esc(sizeStr || (m.latestIsSourceZip ? 'source zip' : '—'))}</div>`;
+
+      // Primary action button
+      let primaryBtn = '';
+      if (prog) {
+        primaryBtn = `<button class="btn btn-secondary btn-sm" disabled>Working...</button>`;
+      } else if (!m.installedVersion) {
+        primaryBtn = `<button class="btn btn-primary btn-sm" data-act="install" data-id="${esc(m.id)}">⬇ Install</button>`;
+      } else if (m.hasUpdate) {
+        primaryBtn = `<button class="btn btn-accent btn-sm" data-act="install" data-id="${esc(m.id)}">⬆ Update</button>`;
+      } else {
+        primaryBtn = `<button class="btn btn-subtle btn-sm" data-act="install" data-id="${esc(m.id)}" title="Reinstall latest version">↻ Reinstall</button>`;
+      }
+
+      const progHtml = prog ? `
+        <div class="progress-inline">
+          <div>${esc(prog.message || prog.phase)}</div>
+          <div class="progress-bar-track"><div class="progress-bar-fill" style="width:${Math.max(8, prog.percent)}%"></div></div>
+        </div>` : '';
+
+      const errHtml = m.lastError ? `<div class="mod-error-line">⚠ ${esc(m.lastError)}</div>` : '';
+
+      return `
+        <tr class="${rowClasses.join(' ')}">
+          <td>${stateHtml}</td>
+          <td>
+            <div class="mod-title-row">
+              <span class="mod-name" data-act="details" data-id="${esc(m.id)}">${esc(m.displayName)}</span>
+              ${tags.join('')}
+            </div>
+            <div class="mod-sub-row">
+              <a class="repo-chip" href="${esc(m.repoCanonicalUrl)}" target="_blank" rel="noopener">
+                <span>${esc(providerBadge(m.resolvedProvider))}:</span>
+                <span>${esc(m.repoDisplayPath)}</span>
+              </a>
+              ${m.author ? `<span>by ${esc(m.author)}</span>` : ''}
+              ${m.installedFolder ? `<span class="mono muted">Mods/${esc(m.installedFolder)}</span>` : ''}
+            </div>
+            ${progHtml}
+            ${errHtml}
+          </td>
+          <td>${verHtml}</td>
+          <td>${releaseMeta}</td>
+          <td>
+            <div class="row-actions">
+              ${primaryBtn}
+              <button class="btn btn-secondary btn-sm" data-act="details" data-id="${esc(m.id)}">Details</button>
+              <button class="btn btn-subtle btn-sm" data-act="check" data-id="${esc(m.id)}" title="Check for updates now">↻</button>
+            </div>
+          </td>
+        </tr>`;
+    }).join('');
+  }
+
+  function renderDetected() {
+    const tbody = $('#detected-tbody');
+    const empty = $('#detected-empty');
+    if (!state.detected.length) {
+      tbody.innerHTML = '';
+      empty.classList.remove('hidden');
+      return;
+    }
+    empty.classList.add('hidden');
+    tbody.innerHTML = state.detected.map((m) => {
+      const info = m.info || {};
+      const status = m.managedBy
+        ? `<span class="tag tag-ok">Managed by Switchyard</span>`
+        : `<span class="muted small">Unmanaged</span>`;
+
+      let action = '';
+      if (m.managedBy) {
+        action = `<button class="btn btn-subtle btn-sm" data-detected-open="${esc(m.managedBy)}">View in Mods</button>`;
+      } else if (m.canRegisterRepo && m.detectedRepoUrl) {
+        action = `<button class="btn btn-primary btn-sm" data-register-url="${esc(m.detectedRepoUrl)}">+ Track Git Repo</button>`;
+      } else {
+        action = `<button class="btn btn-subtle btn-sm" data-manual-add="${esc(info.name || m.folderName)}">+ Link Repo...</button>`;
+      }
+
+      return `
+        <tr>
+          <td>
+            <div class="mod-name">${esc(info.name || m.folderName)}</div>
+            <div class="small muted mono">Mods/${esc(m.folderName)}</div>
+          </td>
+          <td class="mono small muted">${esc(info.identifier || info.id || '—')}</td>
+          <td class="mono">${esc(info.version || '—')}</td>
+          <td>${m.hasDll ? '<span class="tag tag-dll">DLL</span>' : '<span class="tag tag-data">Data</span>'}</td>
+          <td>${status}</td>
+          <td style="text-align:right">${action}</td>
+        </tr>`;
+    }).join('');
+  }
+
+  function renderLogs() {
+    const el = $('#log-list');
+    if (!state.logs.length) {
+      el.innerHTML = '<div class="muted" style="padding:18px;text-align:center;">No activity recorded yet.</div>';
+      return;
+    }
+    el.innerHTML = state.logs.map((l) => `
+      <div class="log-row">
+        <span class="muted">${esc(formatTime(l.timestamp))}</span>
+        <span class="log-lvl-${esc(l.level || 'info')}">${esc((l.level || 'info').toUpperCase())}</span>
+        <span>${esc(l.message)}</span>
+      </div>`).join('');
+  }
+
+  function renderSettings() {
+    const s = state.settings || {};
+    $('#set-mods-dir').value = s.modsDir || '';
+    $('#set-check-startup').checked = !!s.checkOnStartup;
+    $('#set-max-backups').value = s.maxBackupsPerMod || 5;
+    $('#set-data-dir').textContent = state.system?.dataDir || '—';
+
+    $('#status-gh-token').innerHTML = s.hasGitHubToken ? '<span class="text-green">● Saved</span>' : '<span class="muted">Not set</span>';
+    $('#status-gl-token').innerHTML = s.hasGitLabToken ? '<span class="text-green">● Saved</span>' : '<span class="muted">Not set</span>';
+    $('#status-gt-token').innerHTML = s.hasGiteaToken ? '<span class="text-green">● Saved</span>' : '<span class="muted">Not set</span>';
+
+    renderAppInstallStatus();
+
+    const paths = state.system?.detectedPaths || [];
+    const list = $('#detected-paths-list');
+    if (!paths.length) {
+      list.innerHTML = '<div class="hint">No Railroader installations auto-detected on this system. Enter your Mods folder path above.</div>';
+    } else {
+      list.innerHTML = paths.map((p) => `
+        <div class="path-choice">
+          <div class="path-choice-meta">
+            <div><strong>${esc(p.label)}</strong> ${p.exists ? '<span class="tag tag-ok">Found</span>' : '<span class="tag tag-data">Default</span>'}</div>
+            <div class="path-choice-path" title="${esc(p.path)}">${esc(p.path)}</div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-xs" data-use-path="${esc(p.path)}">Use</button>
+        </div>`).join('');
+    }
+  }
+
+  function renderAppInstallStatus() {
+    const ai = state.appInstall || {};
+    const el = $('#app-install-status');
+    const rmBtn = $('#btn-uninstall-shortcuts');
+    if (!el) return;
+    const lines = [];
+    if (ai.installedBinary) lines.push(`Binary: ${ai.installedBinary}`);
+    if (ai.hasMenu) lines.push(`✓ App Menu: ${ai.menuShortcut}`);
+    if (ai.hasDesktop) lines.push(`✓ Desktop: ${ai.desktopShortcut}`);
+    el.innerHTML = lines.length
+      ? lines.map(esc).join('<br>')
+      : 'Not installed to App Menu or Desktop yet (currently running portable).';
+    if (rmBtn) rmBtn.classList.toggle('hidden', !ai.hasMenu && !ai.hasDesktop);
+  }
+
+  // --- Drawer (Mod Details, Release Notes, Deps, Settings, Rollback) ---
+  async function openDrawer(modId) {
+    state.drawerModId = modId;
+    $('#drawer-backdrop').classList.remove('hidden');
+    $('#mod-drawer').classList.remove('hidden');
+    await renderDrawer(modId);
+  }
+
+  function closeDrawer() {
+    state.drawerModId = null;
+    $('#drawer-backdrop').classList.add('hidden');
+    $('#mod-drawer').classList.add('hidden');
+  }
+
+  function renderDepRow(d) {
+    let statusBadge = '';
+    let actionBtns = '';
+    if (d.isGame) {
+      statusBadge = `<span class="tag tag-data">Game Req</span>`;
+    } else if (d.satisfied) {
+      statusBadge = `<span class="tag tag-ok">✓ ${esc(d.installedVersion || 'Installed')}</span>`;
+    } else {
+      const reason = d.installedVersion ? `Wrong ver (${esc(d.installedVersion)})` : 'Missing';
+      statusBadge = `<span class="tag tag-warn">${reason}</span>`;
+      if (d.action === 'enable' && d.targetModId) {
+        actionBtns = `<button class="btn btn-accent btn-xs" data-act="enable" data-id="${esc(d.targetModId)}">Enable</button>`;
+      } else if (d.action === 'install' && d.targetModId) {
+        actionBtns = `<button class="btn btn-primary btn-xs" data-act="install" data-id="${esc(d.targetModId)}">⬇ Install</button>`;
+      } else if (d.action === 'update' && d.targetModId) {
+        actionBtns = `<button class="btn btn-accent btn-xs" data-act="install" data-id="${esc(d.targetModId)}">⬆ Update</button>`;
+      } else {
+        actionBtns = `
+          <button class="btn btn-secondary btn-xs" data-find-dep="${esc(d.identifier)}" title="Search GitHub for this dependency">⌕ Find on GitHub</button>
+          <button class="btn btn-subtle btn-xs" data-add-dep="${esc(d.identifier)}" title="Register a Git repo URL manually">+ Add Repo</button>`;
+      }
+    }
+    return `
+      <div class="dep-item">
+        <span class="mono">${esc(d.raw)}</span>
+        <div class="dep-actions">${statusBadge}${actionBtns}</div>
+      </div>`;
+  }
+
+  async function renderDrawer(modId) {
+    const m = state.mods.find((x) => x.id === modId);
+    if (!m) { closeDrawer(); return; }
+
+    $('#drawer-title').textContent = m.displayName;
+    $('#drawer-sub').textContent = `${m.identifier || m.repoDisplayPath} • ${providerBadge(m.resolvedProvider)}`;
+
+    let backups = [];
+    try {
+      const bData = await api(`/api/mods/${encodeURIComponent(modId)}/backups`);
+      backups = bData.backups || [];
+    } catch (_) {}
+
+    const conflictsSection = (m.conflicts && m.conflicts.length)
+      ? `<div class="drawer-section">
+          <h3>Incompatible Mods</h3>
+          ${m.conflicts.map((c) => `
+            <div class="dep-item ${c.active ? 'dep-conflict' : ''}">
+              <span class="mono">${esc(c.raw)}</span>
+              ${c.active
+                ? `<span class="tag tag-warn">⚠ Active: ${esc(c.modName || c.folderName)} ${esc(c.installedVersion || '')}</span>`
+                : `<span class="tag tag-ok">Not active</span>`}
+            </div>`).join('')}
+        </div>`
+      : '';
+
+    const depsHtml = (m.dependenciesStatus && m.dependenciesStatus.length)
+      ? m.dependenciesStatus.map(renderDepRow).join('')
+      : '<div class="muted small">No required dependencies declared in Info.json.</div>';
+
+    const optSection = (m.optionalDepsStatus && m.optionalDepsStatus.length)
+      ? `<div class="drawer-section">
+          <h3>Optional Dependencies</h3>
+          ${m.optionalDepsStatus.map(renderDepRow).join('')}
+        </div>`
+      : '';
+
+    const revSection = (m.requiredBy && m.requiredBy.length)
+      ? `<div class="drawer-section">
+          <h3>Required By (${m.requiredBy.length} Active Mod${m.requiredBy.length > 1 ? 's' : ''})</h3>
+          ${m.requiredBy.map((r) => `
+            <div class="dep-item ${r.wouldBreakOnUpdate ? 'dep-conflict' : ''}">
+              <div>
+                <strong>${esc(r.modName)}</strong>
+                ${r.constraint ? `<span class="mono small muted"> requires ${esc(r.constraint)}</span>` : ''}
+              </div>
+              ${r.wouldBreakOnUpdate
+                ? `<span class="tag tag-warn">⚠ Update to ${esc(m.latestVersion)} breaks pin</span>`
+                : `<span class="tag tag-ok">Compatible</span>`}
+            </div>`).join('')}
+        </div>`
+      : '';
+
+    const backupsHtml = backups.length
+      ? backups.map((b) => `
+          <div class="backup-item">
+            <div>
+              <strong class="mono">${esc(b.version)}</strong>
+              <div class="small muted">${esc(formatDate(b.createdAt))} ${esc(formatTime(b.createdAt))} • ${b.fileCount} files (${formatBytes(b.sizeBytes)})</div>
+            </div>
+            <button class="btn btn-secondary btn-xs" data-rollback-mod="${esc(m.id)}" data-rollback-id="${esc(b.id)}">Restore</button>
+          </div>`).join('')
+      : '<div class="muted small">No backups yet. Switchyard automatically snapshots the previous version whenever you update a mod.</div>';
+
+    $('#drawer-body').innerHTML = `
+      <div class="drawer-section">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+          <button class="btn btn-primary btn-sm" data-act="install" data-id="${esc(m.id)}">${m.hasUpdate ? '⬆ Update to ' + esc(m.latestVersion) : m.installedVersion ? '↻ Reinstall Latest' : '⬇ Install ' + esc(m.latestVersion || '')}</button>
+          <a class="btn btn-secondary btn-sm" href="${esc(m.repoCanonicalUrl)}" target="_blank" rel="noopener">↗ Open Repo</a>
+          ${m.latestReleaseUrl ? `<a class="btn btn-secondary btn-sm" href="${esc(m.latestReleaseUrl)}" target="_blank" rel="noopener">↗ Release Page</a>` : ''}
+          ${m.installPath ? `<button class="btn btn-subtle btn-sm" data-open-path="${esc(m.installPath)}">📂 Open Folder</button>` : ''}
+        </div>
+        <div class="kv-grid">
+          <span class="muted">Installed</span><span class="mono">${esc(m.installedVersion || 'Not installed')}</span>
+          <span class="muted">Latest Remote</span><span class="mono">${esc(m.latestVersion || 'Unknown')} ${m.latestPublishedAt ? '(' + esc(formatDate(m.latestPublishedAt)) + ')' : ''}</span>
+          <span class="muted">Release Asset</span><span class="mono small">${esc(m.latestAssetName || 'Git clone')} ${m.latestAssetSize ? '(' + formatBytes(m.latestAssetSize) + ')' : ''}</span>
+          <span class="muted">Install Folder</span><span class="mono small">${esc(m.installPath || '—')}</span>
+          <span class="muted">Last Checked</span><span class="small">${m.lastCheckedAt ? esc(formatDate(m.lastCheckedAt) + ' ' + formatTime(m.lastCheckedAt)) : 'Never'}</span>
+        </div>
+        ${m.description ? `<p class="small muted mt-12">${esc(m.description)}</p>` : ''}
+      </div>
+
+      ${conflictsSection}
+
+      <div class="drawer-section">
+        <h3>Required Dependencies</h3>
+        ${depsHtml}
+      </div>
+
+      ${optSection}
+      ${revSection}
+
+      <div class="drawer-section">
+        <h3>Latest Release Notes</h3>
+        <div class="notes-box">${renderMarkdown(m.latestNotes)}</div>
+      </div>
+
+      <div class="drawer-section">
+        <h3>Repository Tracking Options</h3>
+        <form id="form-mod-cfg" data-mod-id="${esc(m.id)}">
+          <div class="advanced-grid">
+            <div class="field">
+              <label>Provider</label>
+              <select name="provider">
+                <option value="auto" ${m.provider === 'auto' ? 'selected' : ''}>Auto-detect</option>
+                <option value="github" ${m.provider === 'github' ? 'selected' : ''}>GitHub</option>
+                <option value="gitlab" ${m.provider === 'gitlab' ? 'selected' : ''}>GitLab</option>
+                <option value="gitea" ${m.provider === 'gitea' ? 'selected' : ''}>Gitea / Codeberg</option>
+                <option value="git" ${m.provider === 'git' ? 'selected' : ''}>Generic Git</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Channel</label>
+              <select name="channel">
+                <option value="release" ${m.channel === 'release' ? 'selected' : ''}>Stable Releases</option>
+                <option value="prerelease" ${m.channel === 'prerelease' ? 'selected' : ''}>Include Pre-releases</option>
+                <option value="branch" ${m.channel === 'branch' ? 'selected' : ''}>Track Branch</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Branch (for branch channel)</label>
+              <input type="text" name="branch" value="${esc(m.branch || '')}" placeholder="default branch" />
+            </div>
+            <div class="field">
+              <label>Asset Filter</label>
+              <input type="text" name="assetFilter" value="${esc(m.assetFilter || '')}" placeholder="e.g. *.zip" />
+            </div>
+          </div>
+          <div class="field">
+            <label>Custom Display Name</label>
+            <input type="text" name="customName" value="${esc(m.customName || '')}" placeholder="${esc(m.name)}" />
+          </div>
+          <label class="checkbox-label mb-12">
+            <input type="checkbox" name="preserveUserFiles" ${m.preserveUserFiles ? 'checked' : ''} />
+            <span>Preserve untracked user-added files in mod folder during updates</span>
+          </label>
+          <div>
+            <button type="submit" class="btn btn-secondary btn-sm">Save &amp; Re-check</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="drawer-section">
+        <h3>Backups &amp; Rollback</h3>
+        ${backupsHtml}
+      </div>
+
+      <div class="drawer-section">
+        <h3>Uninstall / Remove</h3>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${m.installedVersion ? `<button class="btn btn-subtle btn-sm" data-uninstall-mod="${esc(m.id)}">Uninstall Mod Files</button>` : ''}
+          <button class="btn btn-danger btn-sm" data-remove-mod="${esc(m.id)}" data-delete-files="false">Unregister Repo (Keep Files)</button>
+          ${m.installedVersion ? `<button class="btn btn-danger btn-sm" data-remove-mod="${esc(m.id)}" data-delete-files="true">Remove Repo &amp; Delete Files</button>` : ''}
+        </div>
+      </div>`;
+  }
+
+  // --- Actions ---
+  async function checkAllMods(silent = false) {
+    const btn = $('#btn-check-all');
+    btn.disabled = true;
+    btn.textContent = 'Checking...';
+    try {
+      const data = await api('/api/mods/check-all', { method: 'POST' });
+      state.mods = data.mods || [];
+      if (data.system) state.system = data.system;
+      renderSidebar();
+      renderStats();
+      renderModTable();
+      const upd = state.mods.filter((m) => m.hasUpdate).length;
+      if (!silent || upd > 0) {
+        toast(upd > 0 ? `${upd} mod update(s) available!` : 'All registered mods are up to date.', upd > 0 ? 'warn' : 'success');
+      }
+    } catch (err) {
+      if (!silent) toast('Check failed: ' + err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '↻ Check All';
+    }
+  }
+
+  async function updateAllMods() {
+    const btn = $('#btn-update-all');
+    btn.disabled = true;
+    try {
+      const data = await api('/api/mods/update-all', { method: 'POST' });
+      state.mods = data.mods || [];
+      renderSidebar();
+      renderStats();
+      renderModTable();
+      loadDetected();
+      if (data.failed > 0) {
+        toast(`Updated ${data.updated} mod(s), ${data.failed} failed.`, 'warn');
+      } else if (data.skippedPinned?.length) {
+        toast(`Updated ${data.updated} mod(s). Skipped pinned: ${data.skippedPinned.join(', ')}`, 'warn');
+      } else {
+        toast(`Updated ${data.updated} mod(s) successfully!`, 'success');
+      }
+    } catch (err) {
+      toast('Update all failed: ' + err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleModAction(act, id) {
+    const mod = state.mods.find((x) => x.id === id);
+    try {
+      if (act === 'details') {
+        await openDrawer(id);
+        return;
+      }
+      if (act === 'check') {
+        await api(`/api/mods/${encodeURIComponent(id)}/check`, { method: 'POST' });
+        await refreshMods();
+        toast('Checked repository for updates.', 'info');
+      } else if (act === 'install') {
+        if (mod && mod.hasUpdate && mod.updateBreaksDeps) {
+          const blockers = (mod.requiredBy || []).filter((r) => r.wouldBreakOnUpdate)
+            .map((r) => `${r.modName} (requires ${r.constraint})`).join('\n• ');
+          if (!confirm(`Updating ${mod.displayName} to ${mod.latestVersion} will violate version pin(s) required by:\n\n• ${blockers}\n\nContinue anyway?`)) {
+            return;
+          }
+        }
+        const res = await api(`/api/mods/${encodeURIComponent(id)}/install`, { method: 'POST' });
+        await refreshMods();
+        loadDetected();
+        toast(`Installed ${res.displayName} ${res.installedVersion}`, 'success');
+      } else if (act === 'enable') {
+        const res = await api(`/api/mods/${encodeURIComponent(id)}/enable`, { method: 'POST' });
+        await refreshMods();
+        loadDetected();
+        toast(`Enabled ${res.displayName}`, 'success');
+      } else if (act === 'disable') {
+        if (mod && mod.requiredBy && mod.requiredBy.length > 0) {
+          const deps = mod.requiredBy.map((r) => r.modName).join('\n• ');
+          if (!confirm(`${mod.displayName} is required by the following active mod(s):\n\n• ${deps}\n\nDisable it anyway?`)) {
+            return;
+          }
+        }
+        const res = await api(`/api/mods/${encodeURIComponent(id)}/disable`, { method: 'POST' });
+        await refreshMods();
+        loadDetected();
+        toast(`Disabled ${res.displayName}`, 'info');
+      }
+    } catch (err) {
+      toast(err.message, 'error');
+      await refreshMods();
+    }
+  }
+
+  // --- Discover on GitHub ---
+  function switchView(v) {
+    state.activeView = v;
+    $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
+    $$('.view').forEach((sec) => sec.classList.toggle('active', sec.id === 'view-' + v));
+    if (v === 'detected') loadDetected();
+    if (v === 'logs') renderLogs();
+    if (v === 'settings') renderSettings();
+    if (v === 'discover' && !state.discover.loaded && !state.discover.loading) {
+      runDiscoverSearch(1);
+    }
+  }
+
+  async function runDiscoverSearch(page = 1) {
+    state.discover.loading = true;
+    state.discover.depLookup = '';
+    state.discover.page = page;
+    state.discover.error = '';
+    renderDiscover();
+
+    try {
+      const qs = new URLSearchParams({
+        q: state.discover.query,
+        mode: state.discover.mode,
+        sort: state.discover.sort,
+        page: String(page),
+      });
+      const data = await api('/api/discover/github?' + qs.toString());
+      state.discover.results = data.results;
+      state.discover.loaded = true;
+      if (data.system) {
+        state.system = data.system;
+        renderSidebar();
+      }
+    } catch (err) {
+      state.discover.error = err.message;
+    } finally {
+      state.discover.loading = false;
+      renderDiscover();
+    }
+  }
+
+  async function runDiscoverDependency(identifier) {
+    closeDrawer();
+    switchView('discover');
+    state.discover.loading = true;
+    state.discover.depLookup = identifier;
+    state.discover.error = '';
+    $('#discover-query').value = identifier;
+    renderDiscover();
+
+    try {
+      const data = await api('/api/discover/dependency?id=' + encodeURIComponent(identifier));
+      state.discover.results = data.results;
+      state.discover.loaded = true;
+      if (data.system) {
+        state.system = data.system;
+        renderSidebar();
+      }
+    } catch (err) {
+      state.discover.error = err.message;
+    } finally {
+      state.discover.loading = false;
+      renderDiscover();
+    }
+  }
+
+  function renderDiscover() {
+    const grid = $('#discover-grid');
+    const banner = $('#discover-banner');
+    const meta = $('#discover-meta');
+    const pager = $('#discover-pager');
+
+    if (state.discover.loading) {
+      banner.classList.add('hidden');
+      pager.classList.add('hidden');
+      meta.textContent = 'Searching GitHub...';
+      grid.innerHTML = `<div class="muted" style="grid-column:1/-1;text-align:center;padding:36px;">Searching GitHub repositories...</div>`;
+      return;
+    }
+
+    if (state.discover.error) {
+      banner.className = 'probe-box err';
+      banner.textContent = '⚠ ' + state.discover.error;
+      banner.classList.remove('hidden');
+      grid.innerHTML = '';
+      pager.classList.add('hidden');
+      meta.textContent = '';
+      return;
+    }
+
+    const res = state.discover.results;
+    if (!res) {
+      grid.innerHTML = '';
+      return;
+    }
+
+    if (state.discover.depLookup) {
+      banner.className = 'probe-box ok';
+      banner.innerHTML = `Searching GitHub for dependency <code>${esc(state.discover.depLookup)}</code>` +
+        (res.usedCodeSearch
+          ? ' (matched via <code>Info.json</code> code search)'
+          : ' (via public repo search — add a GitHub Token in Settings to enable exact <code>Info.json</code> code search)');
+      banner.classList.remove('hidden');
+    } else {
+      banner.classList.add('hidden');
+    }
+
+    meta.textContent = `${res.totalCount.toLocaleString()} match(es)`;
+    const items = res.items || [];
+    if (!items.length) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><div class="empty-ico">⌕</div><h3>No matching repositories found</h3><p>Try a broader keyword or switch to <strong>All Railroader Mods</strong>.</p></div>`;
+      pager.classList.add('hidden');
+      return;
+    }
+
+    // Re-check registration status against current state.mods so Register buttons flip immediately.
+    const registeredMap = new Map();
+    for (const m of state.mods) {
+      if (m.repoCanonicalUrl) registeredMap.set(m.repoCanonicalUrl.toLowerCase().replace(/\/+$/, ''), m.id);
+    }
+
+    grid.innerHTML = items.map((it) => {
+      const regId = registeredMap.get((it.htmlUrl || '').toLowerCase().replace(/\/+$/, '')) || (it.alreadyRegistered ? it.registeredModId : '');
+      const topicsHtml = (it.topics || []).slice(0, 4).map((t) => `<span class="topic-pill">${esc(t)}</span>`).join('');
+      const actionsHtml = regId
+        ? `<span class="tag tag-ok">✓ Registered</span><button class="btn btn-subtle btn-xs" data-discover-open="${esc(regId)}">View</button>`
+        : `<div style="display:flex;gap:6px;">
+             <button class="btn btn-secondary btn-xs" data-discover-reg="${esc(it.htmlUrl)}" data-install="false">+ Register</button>
+             <button class="btn btn-primary btn-xs" data-discover-reg="${esc(it.htmlUrl)}" data-install="true">⬇ Install</button>
+           </div>`;
+
+      return `
+        <article class="discover-card">
+          <div class="discover-card-top">
+            <div>
+              <a class="discover-repo-name" href="${esc(it.htmlUrl)}" target="_blank" rel="noopener">${esc(it.name)}</a>
+              <div class="discover-owner">${esc(it.owner)}</div>
+            </div>
+            <div style="display:flex;gap:5px;align-items:center;">
+              ${it.archived ? '<span class="tag tag-warn">Archived</span>' : ''}
+              ${it.stargazersCount ? `<span class="small mono muted">★ ${it.stargazersCount}</span>` : ''}
+            </div>
+          </div>
+          <div class="discover-desc">${esc(it.description || 'No description provided.')}</div>
+          ${it.matchPath ? `<div class="small mono muted">Manifest: ${esc(it.matchPath)}</div>` : ''}
+          ${topicsHtml ? `<div class="discover-topics">${topicsHtml}</div>` : ''}
+          <div class="discover-meta-row">
+            ${it.language ? `<span>${esc(it.language)}</span>` : ''}
+            ${it.updatedAt ? `<span>Updated ${esc(formatDate(it.updatedAt))}</span>` : ''}
+          </div>
+          <div class="discover-card-actions">
+            <a class="small" href="${esc(it.htmlUrl)}" target="_blank" rel="noopener">↗ GitHub</a>
+            ${actionsHtml}
+          </div>
+        </article>`;
+    }).join('');
+
+    if (!state.discover.depLookup && res.totalCount > res.perPage) {
+      const maxPage = Math.min(40, Math.ceil(res.totalCount / res.perPage));
+      $('#discover-page-label').textContent = `Page ${res.page} of ${maxPage}`;
+      $('#btn-discover-prev').disabled = res.page <= 1;
+      $('#btn-discover-next').disabled = res.page >= maxPage;
+      pager.classList.remove('hidden');
+    } else {
+      pager.classList.add('hidden');
+    }
+  }
+
+  function openModal(id) {
+    $(`#${id}`).classList.remove('hidden');
+  }
+  function closeModal(id) {
+    $(`#${id}`).classList.add('hidden');
+  }
+
+  // --- Event Listeners ---
+  $$('.nav-item').forEach((btn) => {
+    btn.addEventListener('click', () => switchView(btn.dataset.view));
+  });
+
+  // Discover interactions
+  $('#discover-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    state.discover.query = $('#discover-query').value.trim();
+    state.discover.sort = $('#discover-sort').value;
+    runDiscoverSearch(1);
+  });
+
+  $('#discover-sort').addEventListener('change', (e) => {
+    state.discover.sort = e.target.value;
+    state.discover.query = $('#discover-query').value.trim();
+    runDiscoverSearch(1);
+  });
+
+  $('#discover-modes').addEventListener('click', (e) => {
+    const pill = e.target.closest('.pill');
+    if (!pill) return;
+    state.discover.mode = pill.dataset.mode;
+    $$('#discover-modes .pill').forEach((p) => p.classList.toggle('active', p === pill));
+    state.discover.query = $('#discover-query').value.trim();
+    runDiscoverSearch(1);
+  });
+
+  $('#btn-discover-prev').addEventListener('click', () => {
+    if (state.discover.page > 1) runDiscoverSearch(state.discover.page - 1);
+  });
+  $('#btn-discover-next').addEventListener('click', () => {
+    runDiscoverSearch(state.discover.page + 1);
+  });
+
+  $('#discover-grid').addEventListener('click', async (e) => {
+    const openBtn = e.target.closest('[data-discover-open]');
+    if (openBtn) {
+      switchView('mods');
+      openDrawer(openBtn.dataset.discoverOpen);
+      return;
+    }
+    const regBtn = e.target.closest('[data-discover-reg]');
+    if (!regBtn) return;
+    const repoUrl = regBtn.dataset.discoverReg;
+    const installNow = regBtn.dataset.install === 'true';
+    const origText = regBtn.textContent;
+    regBtn.disabled = true;
+    regBtn.textContent = installNow ? 'Installing...' : 'Adding...';
+    try {
+      const res = await api('/api/mods', {
+        method: 'POST',
+        body: JSON.stringify({ repoUrl, installNow }),
+      });
+      await refreshMods();
+      loadDetected();
+      renderDiscover();
+      toast(installNow ? `Installed ${res.displayName}!` : `Registered ${res.displayName}.`, 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+      regBtn.disabled = false;
+      regBtn.textContent = origText;
+    }
+  });
+
+  $('#mod-search').addEventListener('input', (e) => {
+    state.search = e.target.value;
+    renderModTable();
+  });
+
+  $('#filter-pills').addEventListener('click', (e) => {
+    const pill = e.target.closest('.pill');
+    if (!pill) return;
+    state.filter = pill.dataset.filter;
+    $$('#filter-pills .pill').forEach((p) => p.classList.toggle('active', p === pill));
+    renderModTable();
+  });
+
+  $('#mod-tbody').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    handleModAction(btn.dataset.act, btn.dataset.id);
+  });
+
+  $('#btn-add-repo').addEventListener('click', () => {
+    $('#form-add-repo').reset();
+    $('#probe-result').classList.add('hidden');
+    $('#add-branch-wrap').classList.add('hidden');
+    openModal('modal-add');
+    setTimeout(() => $('#add-url').focus(), 40);
+  });
+  $('#btn-empty-add').addEventListener('click', () => $('#btn-add-repo').click());
+  $('#btn-check-all').addEventListener('click', () => checkAllMods(false));
+  $('#btn-update-all').addEventListener('click', updateAllMods);
+
+  $('#btn-import-export').addEventListener('click', () => {
+    $('#import-feedback').classList.add('hidden');
+    openModal('modal-import');
+  });
+  $('#btn-empty-import').addEventListener('click', () => $('#btn-import-export').click());
+
+  $$('[data-close]').forEach((btn) => {
+    btn.addEventListener('click', () => closeModal(btn.dataset.close));
+  });
+  $('#btn-close-drawer').addEventListener('click', closeDrawer);
+  $('#drawer-backdrop').addEventListener('click', closeDrawer);
+
+  $('#add-channel').addEventListener('change', (e) => {
+    $('#add-branch-wrap').classList.toggle('hidden', e.target.value !== 'branch');
+  });
+
+  // Probe Repo Preview
+  $('#btn-probe-repo').addEventListener('click', async () => {
+    const url = $('#add-url').value.trim();
+    if (!url) { toast('Enter a repository URL first.', 'warn'); return; }
+    const box = $('#probe-result');
+    box.className = 'probe-box';
+    box.textContent = 'Checking repository...';
+    box.classList.remove('hidden');
+    try {
+      const rel = await api('/api/mods/probe', {
+        method: 'POST',
+        body: JSON.stringify({
+          repoUrl: url,
+          provider: $('#add-provider').value,
+          channel: $('#add-channel').value,
+          branch: $('#add-branch').value,
+          assetFilter: $('#add-asset-filter').value,
+        }),
+      });
+      box.className = 'probe-box ok';
+      const assetLine = rel.asset
+        ? `${esc(rel.asset.name)} ${rel.asset.size ? '(' + formatBytes(rel.asset.size) + ')' : ''}${rel.asset.isSourceZip ? ' [source archive]' : ''}`
+        : 'Git clone fallback';
+      box.innerHTML = `
+        <div><strong>✓ Found ${esc(providerBadge(rel.repo.provider))} repo:</strong> <code>${esc(rel.repo.displayPath)}</code></div>
+        <div class="mt-8 small">Latest version: <strong class="mono">${esc(rel.version)}</strong> ${rel.publishedAt ? '• ' + esc(formatDate(rel.publishedAt)) : ''}</div>
+        <div class="small muted">Package: <span class="mono">${assetLine}</span></div>`;
+    } catch (err) {
+      box.className = 'probe-box err';
+      box.textContent = '⚠ ' + err.message;
+    }
+  });
+
+  // Submit Register Repo
+  $('#form-add-repo').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('#btn-submit-add');
+    const installNow = $('#add-install-now').checked;
+    btn.disabled = true;
+    btn.textContent = installNow ? 'Registering & Installing...' : 'Registering...';
+    try {
+      const res = await api('/api/mods', {
+        method: 'POST',
+        body: JSON.stringify({
+          repoUrl: $('#add-url').value.trim(),
+          provider: $('#add-provider').value,
+          channel: $('#add-channel').value,
+          branch: $('#add-branch').value.trim(),
+          assetFilter: $('#add-asset-filter').value.trim(),
+          customName: $('#add-custom-name').value.trim(),
+          installNow,
+        }),
+      });
+      closeModal('modal-add');
+      await refreshMods();
+      loadDetected();
+      toast(installNow ? `Registered and installed ${res.displayName}!` : `Registered ${res.displayName}.`, 'success');
+    } catch (err) {
+      const box = $('#probe-result');
+      box.className = 'probe-box err';
+      box.textContent = '⚠ ' + err.message;
+      box.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Register Repository';
+    }
+  });
+
+  // Bulk Import
+  $('#btn-run-import').addEventListener('click', async () => {
+    const text = $('#import-text').value.trim();
+    if (!text) { toast('Paste at least one repository URL or JSON pack.', 'warn'); return; }
+    const btn = $('#btn-run-import');
+    btn.disabled = true;
+    btn.textContent = 'Importing...';
+    try {
+      const data = await api('/api/pack/import', {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      });
+      state.mods = data.mods || [];
+      renderSidebar();
+      renderStats();
+      renderModTable();
+      const r = data.result || {};
+      const box = $('#import-feedback');
+      box.className = 'probe-box ' + (r.errors?.length ? 'err' : 'ok');
+      box.innerHTML = `<div>Added <strong>${r.added || 0}</strong>, skipped <strong>${r.skipped || 0}</strong> already registered${r.errors?.length ? `, <strong>${r.errors.length}</strong> failed` : ''}.</div>` +
+        (r.errors?.length ? `<div class="small mt-8">${r.errors.map(esc).join('<br>')}</div>` : '');
+      box.classList.remove('hidden');
+      toast(`Imported ${r.added || 0} repository source(s).`, 'success');
+    } catch (err) {
+      toast('Import failed: ' + err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Import Repositories';
+    }
+  });
+
+  // Drawer interactions (delegated)
+  $('#drawer-body').addEventListener('click', async (e) => {
+    const actBtn = e.target.closest('[data-act]');
+    if (actBtn) {
+      await handleModAction(actBtn.dataset.act, actBtn.dataset.id);
+      return;
+    }
+    const openBtn = e.target.closest('[data-open-path]');
+    if (openBtn) {
+      try {
+        await api('/api/open-folder', { method: 'POST', body: JSON.stringify({ path: openBtn.dataset.openPath }) });
+      } catch (err) { toast(err.message, 'error'); }
+      return;
+    }
+    const rbBtn = e.target.closest('[data-rollback-id]');
+    if (rbBtn) {
+      if (!confirm('Restore this backup version into Railroader/Mods?')) return;
+      try {
+        const res = await api(`/api/mods/${encodeURIComponent(rbBtn.dataset.rollbackMod)}/rollback`, {
+          method: 'POST',
+          body: JSON.stringify({ backupId: rbBtn.dataset.rollbackId }),
+        });
+        await refreshMods();
+        toast(`Rolled back ${res.displayName} to ${res.installedVersion}`, 'success');
+      } catch (err) { toast(err.message, 'error'); }
+      return;
+    }
+    const findDepBtn = e.target.closest('[data-find-dep]');
+    if (findDepBtn) {
+      runDiscoverDependency(findDepBtn.dataset.findDep);
+      return;
+    }
+    const addDepBtn = e.target.closest('[data-add-dep]');
+    if (addDepBtn) {
+      $('#form-add-repo').reset();
+      $('#add-custom-name').value = addDepBtn.dataset.addDep;
+      $('#probe-result').classList.add('hidden');
+      openModal('modal-add');
+      setTimeout(() => $('#add-url').focus(), 40);
+      return;
+    }
+    const uninstBtn = e.target.closest('[data-uninstall-mod]');
+    if (uninstBtn) {
+      const mod = state.mods.find((x) => x.id === uninstBtn.dataset.uninstallMod);
+      let msg = 'Remove installed mod files from Railroader? (The Git repo source will stay registered.)';
+      if (mod && mod.requiredBy && mod.requiredBy.length > 0) {
+        const deps = mod.requiredBy.map((r) => r.modName).join('\n• ');
+        msg = `Warning: ${mod.displayName} is required by:\n\n• ${deps}\n\nUninstall its files anyway?`;
+      }
+      if (!confirm(msg)) return;
+      try {
+        await api(`/api/mods/${encodeURIComponent(uninstBtn.dataset.uninstallMod)}/uninstall`, { method: 'POST' });
+        await refreshMods();
+        loadDetected();
+        toast('Uninstalled mod files.', 'info');
+      } catch (err) { toast(err.message, 'error'); }
+      return;
+    }
+    const remBtn = e.target.closest('[data-remove-mod]');
+    if (remBtn) {
+      const delFiles = remBtn.dataset.deleteFiles === 'true';
+      const mod = state.mods.find((x) => x.id === remBtn.dataset.removeMod);
+      let msg = delFiles
+        ? 'Remove this Git repo source AND delete its installed mod files from disk?'
+        : 'Remove this Git repo source from Switchyard? (Installed files in Railroader/Mods will remain.)';
+      if (delFiles && mod && mod.requiredBy && mod.requiredBy.length > 0) {
+        const deps = mod.requiredBy.map((r) => r.modName).join('\n• ');
+        msg = `Warning: ${mod.displayName} is required by:\n\n• ${deps}\n\nRemove repo AND delete its installed files anyway?`;
+      }
+      if (!confirm(msg)) return;
+      try {
+        await api(`/api/mods/${encodeURIComponent(remBtn.dataset.removeMod)}?deleteFiles=${delFiles}`, { method: 'DELETE' });
+        closeDrawer();
+        await refreshMods();
+        loadDetected();
+        toast('Removed repository source.', 'info');
+      } catch (err) { toast(err.message, 'error'); }
+    }
+  });
+
+  $('#drawer-body').addEventListener('submit', async (e) => {
+    const form = e.target.closest('#form-mod-cfg');
+    if (!form) return;
+    e.preventDefault();
+    const id = form.dataset.modId;
+    const fd = new FormData(form);
+    try {
+      await api(`/api/mods/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          provider: fd.get('provider'),
+          channel: fd.get('channel'),
+          branch: fd.get('branch'),
+          assetFilter: fd.get('assetFilter'),
+          customName: fd.get('customName'),
+          preserveUserFiles: form.querySelector('[name="preserveUserFiles"]').checked,
+        }),
+      });
+      await refreshMods();
+      toast('Updated tracking options and re-checked repository.', 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  // Detected Mods Folder interactions
+  $('#btn-rescan-detected').addEventListener('click', loadDetected);
+  $('#btn-detected-open').addEventListener('click', () => openModsFolder());
+  $('#btn-open-mods-dir').addEventListener('click', () => openModsFolder());
+
+  $('#detected-tbody').addEventListener('click', async (e) => {
+    const regBtn = e.target.closest('[data-register-url]');
+    if (regBtn) {
+      regBtn.disabled = true;
+      try {
+        const res = await api('/api/mods', {
+          method: 'POST',
+          body: JSON.stringify({ repoUrl: regBtn.dataset.registerUrl, installNow: false }),
+        });
+        await refreshMods();
+        await loadDetected();
+        toast(`Now tracking ${res.displayName} from Git!`, 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+        regBtn.disabled = false;
+      }
+      return;
+    }
+    const openBtn = e.target.closest('[data-detected-open]');
+    if (openBtn) {
+      switchView('mods');
+      openDrawer(openBtn.dataset.detectedOpen);
+      return;
+    }
+    const manualBtn = e.target.closest('[data-manual-add]');
+    if (manualBtn) {
+      $('#form-add-repo').reset();
+      $('#add-custom-name').value = manualBtn.dataset.manualAdd;
+      $('#add-install-now').checked = false;
+      $('#probe-result').classList.add('hidden');
+      openModal('modal-add');
+      setTimeout(() => $('#add-url').focus(), 40);
+    }
+  });
+
+  async function openModsFolder() {
+    try {
+      await api('/api/open-folder', { method: 'POST', body: JSON.stringify({}) });
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+
+  // Settings interactions
+  $('#detected-paths-list').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-use-path]');
+    if (btn) {
+      $('#set-mods-dir').value = btn.dataset.usePath;
+    }
+  });
+  $('#clear-gh-token').addEventListener('click', () => { state.clearTokens.gh = true; $('#set-gh-token').value = ''; $('#status-gh-token').innerHTML = '<span class="text-amber">Will clear on save</span>'; });
+  $('#clear-gl-token').addEventListener('click', () => { state.clearTokens.gl = true; $('#set-gl-token').value = ''; $('#status-gl-token').innerHTML = '<span class="text-amber">Will clear on save</span>'; });
+  $('#clear-gt-token').addEventListener('click', () => { state.clearTokens.gt = true; $('#set-gt-token').value = ''; $('#status-gt-token').innerHTML = '<span class="text-amber">Will clear on save</span>'; });
+
+  async function installShortcuts(createDesktop) {
+    try {
+      state.appInstall = await api('/api/app-install', {
+        method: 'POST',
+        body: JSON.stringify({ createDesktop }),
+      });
+      renderAppInstallStatus();
+      toast(createDesktop ? 'Installed Switchyard to App Menu & Desktop!' : 'Installed Switchyard to App Menu!', 'success');
+    } catch (err) {
+      toast('Shortcut install failed: ' + err.message, 'error');
+    }
+  }
+  $('#btn-install-shortcuts').addEventListener('click', () => installShortcuts(true));
+  $('#btn-install-menu-only').addEventListener('click', () => installShortcuts(false));
+  $('#btn-uninstall-shortcuts').addEventListener('click', async () => {
+    try {
+      state.appInstall = await api('/api/app-uninstall', { method: 'POST', body: '{}' });
+      renderAppInstallStatus();
+      toast('Removed Switchyard shortcuts.', 'info');
+    } catch (err) {
+      toast('Failed to remove shortcuts: ' + err.message, 'error');
+    }
+  });
+
+  $('#settings-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const payload = {
+        modsDir: $('#set-mods-dir').value.trim(),
+        checkOnStartup: $('#set-check-startup').checked,
+        maxBackupsPerMod: parseInt($('#set-max-backups').value, 10) || 5,
+        githubToken: $('#set-gh-token').value.trim(),
+        gitlabToken: $('#set-gl-token').value.trim(),
+        giteaToken: $('#set-gt-token').value.trim(),
+        clearGitHubToken: state.clearTokens.gh,
+        clearGitLabToken: state.clearTokens.gl,
+        clearGiteaToken: state.clearTokens.gt,
+      };
+      const data = await api('/api/settings', { method: 'PUT', body: JSON.stringify(payload) });
+      state.settings = data.settings;
+      state.mods = data.mods || state.mods;
+      state.clearTokens = { gh: false, gl: false, gt: false };
+      $('#set-gh-token').value = '';
+      $('#set-gl-token').value = '';
+      $('#set-gt-token').value = '';
+      renderAll();
+      loadDetected();
+      toast('Settings saved.', 'success');
+    } catch (err) {
+      toast('Failed to save settings: ' + err.message, 'error');
+    }
+  });
+
+  // Quit button
+  $('#btn-quit-app').addEventListener('click', async () => {
+    if (!confirm('Stop the Switchyard local server?')) return;
+    try { await api('/api/shutdown', { method: 'POST' }); } catch (_) {}
+    document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#9aa7ba;font-family:sans-serif;">Switchyard has stopped. You can close this tab.</div>';
+  });
+
+  bootstrap();
+})();
