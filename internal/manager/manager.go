@@ -661,6 +661,14 @@ func (m *Manager) CheckOne(ctx context.Context, id string) (*ModView, error) {
 
 // CheckAll checks all registered Git repositories concurrently (bounded worker pool).
 func (m *Manager) CheckAll(ctx context.Context) []ModView {
+	// railroadermods.com is read alongside the repositories; see site.go.
+	siteDone := make(chan struct{})
+	go func() {
+		defer close(siteDone)
+		m.CheckSite(ctx)
+	}()
+	defer func() { <-siteDone }()
+
 	mods := m.store.ListMods()
 	var gitMods []config.ModSource
 	for _, mod := range mods {

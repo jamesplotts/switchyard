@@ -139,7 +139,9 @@
       state.appInstall = data.appInstall || {};
       state.mods = data.mods || [];
       state.logs = data.logs || [];
+      state.site = data.site || null;
       renderAll();
+      renderSiteNews();
       connectSSE();
       loadDetected();
 
@@ -183,6 +185,7 @@
       const data = await api('/api/mods');
       state.mods = data.mods || [];
       if (data.system) state.system = data.system;
+      if (data.site) { state.site = data.site; renderSiteNews(); }
       renderSidebar();
       renderStats();
       renderModTable();
@@ -750,6 +753,33 @@
       </div>`;
   }
 
+  // --- New on railroadermods.com (from the last check) ---
+  function renderSiteNews() {
+    const box = $('#site-news');
+    if (!box) return;
+    const site = state.site;
+    const fresh = (site && site.newMods) || [];
+    let dismissed = '';
+    try { dismissed = localStorage.getItem('switchyard.siteNewsDismissed') || ''; } catch (_) {}
+    if (fresh.length === 0 || dismissed === site.checkedAt) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+    const items = fresh.map((m) =>
+      `<li><a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.title)}</a>` +
+      (m.tagline ? ` <span class="site-news-tag">— ${esc(m.tagline)}</span>` : '') + '</li>').join('');
+    box.innerHTML =
+      `<div class="site-news-head"><strong>${fresh.length} new mod${fresh.length === 1 ? '' : 's'} on railroadermods.com</strong>` +
+      ` <span class="site-news-tag">posted since the previous check · ${site.modCount} mods on the site now</span>` +
+      `<button class="btn btn-subtle btn-sm" id="site-news-dismiss">Dismiss</button></div><ul>${items}</ul>`;
+    box.classList.remove('hidden');
+    $('#site-news-dismiss').addEventListener('click', () => {
+      try { localStorage.setItem('switchyard.siteNewsDismissed', site.checkedAt || ''); } catch (_) {}
+      renderSiteNews();
+    });
+  }
+
   // --- Actions ---
   async function checkAllMods(silent = false) {
     const btn = $('#btn-check-all');
@@ -759,12 +789,18 @@
       const data = await api('/api/mods/check-all', { method: 'POST' });
       state.mods = data.mods || [];
       if (data.system) state.system = data.system;
+      if (data.site) state.site = data.site;
       renderSidebar();
       renderStats();
       renderModTable();
+      renderSiteNews();
       const upd = state.mods.filter((m) => m.hasUpdate).length;
       if (!silent || upd > 0) {
         toast(upd > 0 ? `${upd} mod update(s) available!` : 'All registered mods are up to date.', upd > 0 ? 'warn' : 'success');
+      }
+      const fresh = (state.site && state.site.newMods) || [];
+      if (fresh.length > 0) {
+        toast(`${fresh.length} new mod${fresh.length === 1 ? '' : 's'} on railroadermods.com since the last check.`, 'success');
       }
     } catch (err) {
       if (!silent) toast('Check failed: ' + err.message, 'error');

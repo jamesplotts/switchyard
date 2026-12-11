@@ -171,6 +171,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"appInstall": appinstall.GetStatus(),
 		"mods":       s.mgr.ListModViews(),
 		"logs":       s.mgr.Logs(),
+		"site":       s.mgr.SiteNews(),
 	})
 }
 
@@ -178,6 +179,7 @@ func (s *Server) handleListMods(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"mods":   s.mgr.ListModViews(),
 		"system": s.mgr.SystemInfo(),
+		"site":   s.mgr.SiteNews(),
 	})
 }
 
@@ -259,6 +261,7 @@ func (s *Server) handleCheckAll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"mods":   views,
 		"system": s.mgr.SystemInfo(),
+		"site":   s.mgr.SiteNews(),
 	})
 }
 
@@ -779,6 +782,7 @@ func (s *Server) gameStatusPayload() map[string]any {
 		"relaunch":          st.Relaunch,
 		"lastResult":        st.LastResult,
 		"lastResultAt":      st.LastResultAt,
+		"site":              s.mgr.SiteNews(),
 	}
 }
 

@@ -22,7 +22,7 @@ import (
 	"switchyard/internal/server"
 )
 
-var version = "0.3.0"
+var version = "0.4.0"
 
 func main() {
 	portFlag := flag.Int("port", 17420, "Localhost HTTP port (0 = auto)")
@@ -101,6 +101,12 @@ func main() {
 		defer cancel()
 		views := mgr.CheckAll(ctx)
 		printModTable(views)
+		if news := mgr.SiteNews(); len(news.NewMods) > 0 {
+			fmt.Printf("\nNew on railroadermods.com since the last check:\n")
+			for _, m := range news.NewMods {
+				fmt.Printf("  %s  %s\n", m.Title, m.URL)
+			}
+		}
 		if *cliUpdateAll {
 			res := mgr.UpdateAll(ctx)
 			fmt.Printf("\nUpdated: %d, Skipped (pinned): %d, Failed: %d\n", res.Updated, len(res.SkippedPinned), res.Failed)

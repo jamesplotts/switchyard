@@ -72,6 +72,21 @@ type State struct {
 	// Updates the in-game Switchyard Link mod asked for; installed once Railroader closes.
 	PendingUpdates []string `json:"pendingUpdates,omitempty"`
 	RelaunchAfter  bool     `json:"relaunchAfterUpdates,omitempty"`
+
+	// railroadermods.com: the mods seen there at the last check, and the ones that
+	// check found new. SiteCheckedAt is empty until the first check.
+	SiteKnownMods []string  `json:"siteKnownMods,omitempty"`
+	SiteNewMods   []SiteMod `json:"siteNewMods,omitempty"`
+	SiteCheckedAt string    `json:"siteCheckedAt,omitempty"`
+}
+
+// SiteMod is a mod listed on railroadermods.com.
+type SiteMod struct {
+	Slug       string `json:"slug"`
+	Identifier string `json:"identifier,omitempty"`
+	Title      string `json:"title"`
+	Tagline    string `json:"tagline,omitempty"`
+	URL        string `json:"url"`
 }
 
 // Store manages thread-safe access and atomic persistence of Switchyard state.
@@ -295,5 +310,23 @@ func (s *Store) SetPendingUpdates(ids []string, relaunch bool) error {
 	defer s.mu.Unlock()
 	s.state.PendingUpdates = append([]string(nil), ids...)
 	s.state.RelaunchAfter = relaunch && len(ids) > 0
+	return s.saveLocked()
+}
+
+// SiteCatalog returns the railroadermods.com mods seen at the last check, the ones
+// that check found new, and when it ran ("" = never).
+func (s *Store) SiteCatalog() (known []string, fresh []SiteMod, checkedAt string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]string(nil), s.state.SiteKnownMods...), append([]SiteMod(nil), s.state.SiteNewMods...), s.state.SiteCheckedAt
+}
+
+// SetSiteCatalog records a railroadermods.com check.
+func (s *Store) SetSiteCatalog(known []string, fresh []SiteMod, checkedAt string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.SiteKnownMods = append([]string(nil), known...)
+	s.state.SiteNewMods = append([]SiteMod(nil), fresh...)
+	s.state.SiteCheckedAt = checkedAt
 	return s.saveLocked()
 }
