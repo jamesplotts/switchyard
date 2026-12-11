@@ -130,6 +130,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/events", s.handleEvents)
 	s.mux.HandleFunc("POST /api/shutdown", s.handleShutdown)
 
+	// In-game Switchyard Link mod
+	s.mux.HandleFunc("GET /api/game/status", s.handleGameStatus)
+	s.mux.HandleFunc("POST /api/game/check", s.handleGameCheck)
+	s.mux.HandleFunc("POST /api/game/queue", s.handleGameQueue)
+	s.mux.HandleFunc("POST /api/game/heartbeat", s.handleGameHeartbeat)
+	s.mux.HandleFunc("POST /api/game/exit", s.handleGameExit)
+
 	// Embedded static UI.
 	staticFS, _ := fs.Sub(web.Assets, ".")
 	fileServer := http.FileServer(http.FS(staticFS))
@@ -716,4 +723,56 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func (s *Server) handleGameStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.gameStatusPayload())
+}
+
+func (s *Server) handleGameCheck(w http.ResponseWriter, r *http.Request) {
+	s.mgr.GameHeartbeat()
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+	s.mgr.CheckAll(ctx)
+	writeJSON(w, http.StatusOK, s.gameStatusPayload())
+}
+
+func (s *Server) handleGameQueue(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs      []string `json:"ids"`
+		All      bool     `json:"all"`
+		Relaunch bool     `json:"relaunch"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	s.mgr.GameHeartbeat()
+	if _, err := s.mgr.QueueUpdates(req.IDs, req.All, req.Relaunch); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.gameStatusPayload())
+}
+
+func (s *Server) handleGameHeartbeat(w http.ResponseWriter, r *http.Request) {
+	s.mgr.GameHeartbeat()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleGameExit(w http.ResponseWriter, r *http.Request) {
+	s.mgr.GameExiting()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) gameStatusPayload() map[string]any {
+	st := s.mgr.GameStatus()
+	return map[string]any{
+		"switchyardVersion": s.version,
+		"updates":           st.Updates,
+		"queued":            st.Queued,
+		"relaunch":          st.Relaunch,
+		"lastResult":        st.LastResult,
+		"lastResultAt":      st.LastResultAt,
+	}
 }

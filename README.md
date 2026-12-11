@@ -38,6 +38,23 @@ Or download the `.tar.gz` for your platform from [GitHub Releases](https://githu
 - **Localhost-Only Security**: Binds strictly to `127.0.0.1` (never exposed to LAN/network), enforces loopback `Host` validation (DNS-rebinding protection), requires a custom `X-Switchyard-Request` header + `Origin`/`Sec-Fetch-Site` validation on all mutating routes, and sets strict CSP/framing headers.
 - **Bulk Import & Shareable Packs**: Import multiple repo URLs at once (or paste a `railroader-mods` `mods.json`), or export a `switchyard-mods-pack.json` to share with friends / multiplayer groups.
 
+
+## In-game updates (Switchyard Link)
+
+The **[Switchyard Link](https://github.com/jamesplotts/switchyardlink)** mod shows available updates inside Railroader and lets you queue them. Railroader keeps mod files open while it runs, so Switchyard installs the queued updates as soon as the game closes (and can start it again through Steam).
+
+While running, Switchyard writes its port to `Documents/Railroader/switchyard.json` (next to the `Mods` folder) so the mod can find it. The mod uses these local endpoints, which need the `X-Switchyard-Request: 1` header like every other mutating call:
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/game/status` | Available updates and the current queue |
+| `POST /api/game/check` | Check every tracked mod, then return the status |
+| `POST /api/game/queue` | `{"ids": [...], "all": false, "relaunch": false}` sets the queue (empty clears it) |
+| `POST /api/game/heartbeat` | Sent every 10 s while the game runs |
+| `POST /api/game/exit` | Sent when the game quits; the queue installs a few seconds later |
+
+If the heartbeats stop without an exit notice (a crash), the queue installs after 45 seconds.
+
 ## Useful CLI Flags
 
 ```bash

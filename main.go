@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -20,7 +22,7 @@ import (
 	"switchyard/internal/server"
 )
 
-var version = "0.2.0"
+var version = "0.3.0"
 
 func main() {
 	portFlag := flag.Int("port", 17420, "Localhost HTTP port (0 = auto)")
@@ -155,6 +157,16 @@ func main() {
 		}
 	}()
 
+	linkCtx, stopLink := context.WithCancel(context.Background())
+	defer stopLink()
+	mgr.StartGameLink(linkCtx, openBrowser)
+	portFile := writePortFile(store.Settings().ModsDir, ln.Addr().(*net.TCPAddr).Port)
+	defer func() {
+		if portFile != "" {
+			_ = os.Remove(portFile)
+		}
+	}()
+
 	fmt.Printf("Switchyard v%s running at %s\n", version, url)
 	fmt.Printf("Railroader Mods Dir: %s\n", emptyDash(store.Settings().ModsDir))
 	fmt.Println("Press Ctrl+C (or click Quit Switchyard in the UI) to stop.")
@@ -219,4 +231,23 @@ func openBrowser(url string) error {
 		cmd = exec.Command("xdg-open", url)
 	}
 	return cmd.Start()
+}
+
+// writePortFile records where Switchyard is listening in
+// <Railroader Documents>/switchyard.json (next to the Mods folder), so the
+// in-game Switchyard Link mod can find it even when the default port is taken.
+func writePortFile(modsDir string, port int) string {
+	if strings.TrimSpace(modsDir) == "" {
+		return ""
+	}
+	dir := filepath.Dir(filepath.Clean(modsDir))
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return ""
+	}
+	path := filepath.Join(dir, "switchyard.json")
+	body := fmt.Sprintf("{\"port\": %d, \"version\": %q, \"pid\": %d}\n", port, version, os.Getpid())
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		return ""
+	}
+	return path
 }

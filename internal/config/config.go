@@ -68,6 +68,10 @@ type State struct {
 	Version  int         `json:"version"`
 	Settings Settings    `json:"settings"`
 	Mods     []ModSource `json:"mods"`
+
+	// Updates the in-game Switchyard Link mod asked for; installed once Railroader closes.
+	PendingUpdates []string `json:"pendingUpdates,omitempty"`
+	RelaunchAfter  bool     `json:"relaunchAfterUpdates,omitempty"`
 }
 
 // Store manages thread-safe access and atomic persistence of Switchyard state.
@@ -181,6 +185,7 @@ func (s *Store) Snapshot() State {
 		m.InstalledFiles = append([]string(nil), m.InstalledFiles...)
 		cp.Mods[i] = m
 	}
+	cp.PendingUpdates = append([]string(nil), s.state.PendingUpdates...)
 	return cp
 }
 
@@ -275,4 +280,20 @@ func (s *Store) DeleteMod(id string) (ModSource, bool, error) {
 		}
 	}
 	return ModSource{}, false, nil
+}
+
+// PendingUpdates returns the queued mod IDs and whether to relaunch the game afterwards.
+func (s *Store) PendingUpdates() ([]string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]string(nil), s.state.PendingUpdates...), s.state.RelaunchAfter
+}
+
+// SetPendingUpdates replaces the update queue and persists it.
+func (s *Store) SetPendingUpdates(ids []string, relaunch bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.PendingUpdates = append([]string(nil), ids...)
+	s.state.RelaunchAfter = relaunch && len(ids) > 0
+	return s.saveLocked()
 }

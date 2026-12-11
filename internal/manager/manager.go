@@ -100,6 +100,8 @@ type Manager struct {
 
 	opMu   sync.Mutex
 	busyID map[string]bool
+
+	game gameLink
 }
 
 // New creates a Manager backed by store.
