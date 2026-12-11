@@ -901,7 +901,36 @@ code {
 }
 .site-news-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .site-news-head .btn { margin-left: auto; }
-.site-news ul { margin: 8px 0 0; padding-left: 20px; }
+.site-news ul { margin: 8px 0 0; padding: 0; list-style: none; }
 .site-news li { margin: 3px 0; }
 .site-news a { color: inherit; font-weight: 600; }
 .site-news-tag { opacity: 0.7; font-size: 0.92em; }
+
+/* Switchyard Link companion mod */
+.link-card {
+  display: flex;
+  gap: 14px;
+  margin: 0 0 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--border, rgba(255,255,255,0.12));
+  border-left: 3px solid var(--amber);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.link-card-icon { font-size: 26px; line-height: 1; }
+.link-card-body { flex: 1; min-width: 0; }
+.link-card-title { font-weight: 700; margin-bottom: 4px; }
+.link-card p, .link-panel p { margin: 0 0 8px; line-height: 1.5; }
+.link-fine { opacity: 0.72; font-size: 0.92em; }
+.link-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.link-actions a.btn { text-decoration: none; }
+.link-panel { margin-bottom: 16px; }
+.link-panel h2 { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+kbd {
+  font-family: inherit;
+  font-size: 0.85em;
+  padding: 1px 6px;
+  border: 1px solid rgba(255,255,255,0.25);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+}

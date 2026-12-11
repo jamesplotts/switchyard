@@ -2,7 +2,8 @@ package manager
 
 // New mods on railroadermods.com: every update check also reads the site's mod
 // list and compares it with the one seen at the previous check. Mods that weren't
-// there before are reported (log, desktop notification, web page and in game).
+// there before are reported (log and desktop notification) and stay listed on the
+// web page and in game until dismissed, installed, or a week old.
 
 import (
 	"context"
@@ -16,26 +17,113 @@ import (
 )
 
 const (
+	siteNewsKeep   = 7 * 24 * time.Hour
 	siteCatalogURL = "https://railroadermods.com/mods.json"
 	siteModPage    = "https://railroadermods.com/mod/"
 )
 
 // SiteNews is the result of the last railroadermods.com check.
 type SiteNews struct {
-	NewMods   []config.SiteMod `json:"newMods"`
+	NewMods   []SiteNewMod     `json:"newMods"`
 	ModCount  int              `json:"modCount"`
 	CheckedAt string           `json:"checkedAt,omitempty"`
 }
 
+// SiteNewMod is a new mod as shown to the player; Queued means it installs when the game closes.
+type SiteNewMod struct {
+	config.SiteMod
+	Queued bool `json:"queued"`
+}
+
 var siteClient = &http.Client{Timeout: 20 * time.Second}
 
-// SiteNews returns what the last railroadermods.com check found.
+// SiteNews returns the new mods not yet dismissed, leaving out ones already
+// installed (a mod queued to install when the game closes stays, marked Queued).
 func (m *Manager) SiteNews() SiteNews {
 	known, fresh, at := m.store.SiteCatalog()
-	if fresh == nil {
-		fresh = []config.SiteMod{}
+	out := []SiteNewMod{}
+	for _, mod := range fresh {
+		reg, ok := m.findRegistered(mod)
+		if ok && reg.InstalledVersion != "" {
+			continue
+		}
+		out = append(out, SiteNewMod{SiteMod: mod, Queued: ok && m.isQueued(reg.ID)})
 	}
-	return SiteNews{NewMods: fresh, ModCount: len(known), CheckedAt: at}
+	return SiteNews{NewMods: out, ModCount: len(known), CheckedAt: at}
+}
+
+// findRegistered finds the Switchyard entry for a site mod, by identifier or repository.
+func (m *Manager) findRegistered(mod config.SiteMod) (config.ModSource, bool) {
+	for _, reg := range m.store.ListMods() {
+		if (mod.Identifier != "" && strings.EqualFold(reg.Identifier, mod.Identifier)) ||
+			(mod.Repo != "" && reg.RepoURL != "" && normRepo(reg.RepoURL) == normRepo(mod.Repo)) {
+			return reg, true
+		}
+	}
+	return config.ModSource{}, false
+}
+
+func (m *Manager) isQueued(id string) bool {
+	q, _ := m.store.PendingUpdates()
+	for _, x := range q {
+		if x == id {
+			return true
+		}
+	}
+	return false
+}
+
+// QueueNewMod adds a new railroadermods.com mod (by slug) to Switchyard and queues it
+// to install when the game closes. queue=false takes it off the queue again.
+func (m *Manager) QueueNewMod(ctx context.Context, slug string, queue, relaunch bool) error {
+	_, fresh, _ := m.store.SiteCatalog()
+	var mod *config.SiteMod
+	for i := range fresh {
+		if fresh[i].Slug == slug {
+			mod = &fresh[i]
+		}
+	}
+	if mod == nil || mod.Repo == "" {
+		return fmt.Errorf("%q isn't in the new-mods list", slug)
+	}
+	reg, ok := m.findRegistered(*mod)
+	if !ok && queue {
+		v, err := m.RegisterMod(ctx, RegisterRequest{RepoURL: mod.Repo})
+		if err != nil {
+			return err
+		}
+		reg = v.ModSource
+		ok = true
+	}
+	if !ok {
+		return nil
+	}
+	q, _ := m.store.PendingUpdates()
+	var next []string
+	for _, id := range q {
+		if id != reg.ID {
+			next = append(next, id)
+		}
+	}
+	if queue {
+		next = append(next, reg.ID)
+		m.logEvent("info", reg.ID, fmt.Sprintf("Queued new mod %s from in game; it installs when Railroader closes.", mod.Title))
+	}
+	err := m.store.SetPendingUpdates(next, relaunch)
+	m.notifyChanged("")
+	return err
+}
+
+// DismissSiteNews clears the new-mods list (the player has seen it).
+func (m *Manager) DismissSiteNews() error {
+	known, _, at := m.store.SiteCatalog()
+	err := m.store.SetSiteCatalog(known, nil, at)
+	m.notifyChanged("")
+	return err
+}
+
+func normRepo(u string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u)), "/"), ".git")
 }
 
 // CheckSite reads the railroadermods.com mod list and records which mods are new
@@ -46,20 +134,36 @@ func (m *Manager) CheckSite(ctx context.Context) {
 		m.logEvent("warn", "", "Couldn't read the railroadermods.com mod list: "+err.Error())
 		return
 	}
-	known, _, checkedAt := m.store.SiteCatalog()
+	known, kept, checkedAt := m.store.SiteCatalog()
 	seen := make(map[string]bool, len(known))
 	for _, slug := range known {
 		seen[slug] = true
 	}
+	now := time.Now().UTC()
+	onSite := make(map[string]config.SiteMod, len(mods))
 	slugs := make([]string, 0, len(mods))
-	var fresh []config.SiteMod
+	var fresh []config.SiteMod // found by this check
 	for _, mod := range mods {
 		slugs = append(slugs, mod.Slug)
+		onSite[mod.Slug] = mod
 		if checkedAt != "" && !seen[mod.Slug] {
+			mod.FoundAt = now.Format(time.RFC3339)
 			fresh = append(fresh, mod)
 		}
 	}
-	if err := m.store.SetSiteCatalog(slugs, fresh, time.Now().UTC().Format(time.RFC3339)); err != nil {
+	// Earlier news stays until dismissed or a week old, refreshed from the site.
+	var news []config.SiteMod
+	for _, old := range kept {
+		cur, ok := onSite[old.Slug]
+		found, err := time.Parse(time.RFC3339, old.FoundAt)
+		if !ok || err != nil || now.Sub(found) > siteNewsKeep {
+			continue
+		}
+		cur.FoundAt = old.FoundAt
+		news = append(news, cur)
+	}
+	news = append(news, fresh...)
+	if err := m.store.SetSiteCatalog(slugs, news, now.Format(time.RFC3339)); err != nil {
 		m.logEvent("warn", "", "Couldn't save the railroadermods.com mod list: "+err.Error())
 		return
 	}
@@ -101,6 +205,7 @@ func fetchSiteCatalog(ctx context.Context) ([]config.SiteMod, error) {
 		Identifier string `json:"identifier"`
 		Title      string `json:"title"`
 		Tagline    string `json:"tagline"`
+		Repo       string `json:"repo"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
 		return nil, err
@@ -115,7 +220,7 @@ func fetchSiteCatalog(ctx context.Context) ([]config.SiteMod, error) {
 			title = r.Slug
 		}
 		out = append(out, config.SiteMod{
-			Slug: r.Slug, Identifier: r.Identifier, Title: title, Tagline: r.Tagline,
+			Slug: r.Slug, Identifier: r.Identifier, Title: title, Tagline: r.Tagline, Repo: r.Repo,
 			URL: siteModPage + r.Slug,
 		})
 	}

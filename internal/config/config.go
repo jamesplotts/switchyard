@@ -73,8 +73,8 @@ type State struct {
 	PendingUpdates []string `json:"pendingUpdates,omitempty"`
 	RelaunchAfter  bool     `json:"relaunchAfterUpdates,omitempty"`
 
-	// railroadermods.com: the mods seen there at the last check, and the ones that
-	// check found new. SiteCheckedAt is empty until the first check.
+	// railroadermods.com: the mods seen there at the last check, and the new ones
+	// not yet dismissed. SiteCheckedAt is empty until the first check.
 	SiteKnownMods []string  `json:"siteKnownMods,omitempty"`
 	SiteNewMods   []SiteMod `json:"siteNewMods,omitempty"`
 	SiteCheckedAt string    `json:"siteCheckedAt,omitempty"`
@@ -86,7 +86,9 @@ type SiteMod struct {
 	Identifier string `json:"identifier,omitempty"`
 	Title      string `json:"title"`
 	Tagline    string `json:"tagline,omitempty"`
+	Repo       string `json:"repo,omitempty"`
 	URL        string `json:"url"`
+	FoundAt    string `json:"foundAt,omitempty"` // when a check first saw it
 }
 
 // Store manages thread-safe access and atomic persistence of Switchyard state.

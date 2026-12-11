@@ -173,12 +173,24 @@ func (m *Manager) QueueUpdates(ids []string, all, relaunch bool) (GameStatus, er
 		want[id] = true
 	}
 	var queue []string
-	for _, v := range m.ListModViews() {
+	views := m.ListModViews()
+	for _, v := range views {
 		if !v.HasUpdate || v.UpdateBreaksDeps {
 			continue
 		}
 		if all || want[v.ID] {
 			queue = append(queue, v.ID)
+		}
+	}
+	// New mods queued to install (not installed yet) stay queued, unless this is a cancel.
+	if len(ids) > 0 || all {
+		old, _ := m.store.PendingUpdates()
+		for _, id := range old {
+			for _, v := range views {
+				if v.ID == id && v.InstalledVersion == "" {
+					queue = append(queue, id)
+				}
+			}
 		}
 	}
 	if err := m.store.SetPendingUpdates(queue, relaunch); err != nil {
@@ -233,7 +245,7 @@ func (m *Manager) applyQueuedUpdates(ctx context.Context) {
 	}
 	_ = m.store.SetPendingUpdates(nil, false)
 
-	result := fmt.Sprintf("Installed %d update(s) after Railroader closed", len(done))
+	result := fmt.Sprintf("Installed %d mod(s) after Railroader closed", len(done))
 	if len(failed) > 0 {
 		result += fmt.Sprintf("; %d failed: %v", len(failed), failed)
 	}

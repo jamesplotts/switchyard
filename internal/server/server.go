@@ -136,6 +136,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/game/queue", s.handleGameQueue)
 	s.mux.HandleFunc("POST /api/game/heartbeat", s.handleGameHeartbeat)
 	s.mux.HandleFunc("POST /api/game/exit", s.handleGameExit)
+	s.mux.HandleFunc("POST /api/site/dismiss", s.handleSiteDismiss)
+	s.mux.HandleFunc("POST /api/game/queue-new", s.handleGameQueueNew)
 
 	// Embedded static UI.
 	staticFS, _ := fs.Sub(web.Assets, ".")
@@ -726,6 +728,33 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func (s *Server) handleGameQueueNew(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Slug     string `json:"slug"`
+		Queue    bool   `json:"queue"`
+		Relaunch bool   `json:"relaunch"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	if err := s.mgr.QueueNewMod(ctx, req.Slug, req.Queue, req.Relaunch); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.gameStatusPayload())
+}
+
+func (s *Server) handleSiteDismiss(w http.ResponseWriter, r *http.Request) {
+	if err := s.mgr.DismissSiteNews(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"site": s.mgr.SiteNews()})
 }
 
 func (s *Server) handleGameStatus(w http.ResponseWriter, r *http.Request) {

@@ -189,6 +189,7 @@
       renderSidebar();
       renderStats();
       renderModTable();
+      renderLinkBlurb();
       if (state.drawerModId) renderDrawer(state.drawerModId);
     } catch (_) {}
   }
@@ -198,6 +199,7 @@
       const data = await api('/api/detected');
       state.detected = data.mods || [];
       $('#nav-detected-count').textContent = String(state.detected.length);
+      renderLinkBlurb();
       $('#detected-dir-label').textContent = data.modsDir || 'Not configured';
       renderDetected();
     } catch (_) {}
@@ -205,6 +207,7 @@
 
   // --- Rendering ---
   function renderAll() {
+    renderLinkBlurb();
     renderSidebar();
     renderStats();
     renderModTable();
@@ -753,29 +756,116 @@
       </div>`;
   }
 
+  // --- Switchyard Link: the in-game companion mod ---
+  const LINK_REPO = 'https://github.com/jamesplotts/switchyardlink';
+  const LINK_ID = 'jamesplotts/switchyardlink';
+
+  function linkInstalled() {
+    const mod = state.mods.find((m) => (m.identifier || '').toLowerCase() === LINK_ID);
+    if (mod && mod.installedVersion) return { version: mod.installedVersion, managed: true };
+    const folder = (state.detected || []).find((d) => ((d.info || {}).identifier || '').toLowerCase() === LINK_ID);
+    if (folder) return { version: (folder.info || {}).version || '', managed: !!folder.managedBy };
+    return null;
+  }
+
+  const LINK_BLURB =
+    `<p><strong>Switchyard Link</strong> is a small companion mod that puts Switchyard inside Railroader. ` +
+    `While you play, a notice in the corner tells you when your mods have updates or when new mods have been posted ` +
+    `on railroadermods.com. Tick the updates you want, carry on playing, and Switchyard installs them the moment you quit ` +
+    `— it can even start the game again for you.</p>` +
+    `<p class="link-fine">It talks only to Switchyard on this computer; Switchyard does all the internet checking. ` +
+    `Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd> in game to open it any time.</p>`;
+
+  function renderLinkBlurb() {
+    const have = linkInstalled();
+    const installBtn = `<button class="btn btn-primary btn-sm" data-install-link>Install Switchyard Link</button>`;
+    const pageBtn = `<a class="btn btn-subtle btn-sm" href="https://railroadermods.com/mod/switchyardlink" target="_blank" rel="noopener">Mod page</a>`;
+
+    const panel = $('#link-panel');
+    if (panel) {
+      const status = have
+        ? `<span class="tag tag-ok">Installed${have.version ? ' ' + esc(have.version) : ''}</span>`
+        : `<span class="tag">Not installed</span>`;
+      panel.innerHTML = `<h2>Switchyard Link (in-game mod) ${status}</h2>${LINK_BLURB}` +
+        `<div class="link-actions">${have ? '' : installBtn}${pageBtn}</div>`;
+    }
+
+    const card = $('#link-promo');
+    if (!card) return;
+    let dismissed = false;
+    try { dismissed = localStorage.getItem('switchyard.linkPromoDismissed') === '1'; } catch (_) {}
+    if (have || dismissed) {
+      card.classList.add('hidden');
+      card.innerHTML = '';
+      return;
+    }
+    card.innerHTML = `<div class="link-card-icon">🚂</div><div class="link-card-body">` +
+      `<div class="link-card-title">See updates without leaving the game</div>${LINK_BLURB}` +
+      `<div class="link-actions">${installBtn}${pageBtn}` +
+      `<button class="btn btn-subtle btn-sm" data-dismiss-link>Not now</button></div></div>`;
+    card.classList.remove('hidden');
+  }
+
+  document.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-dismiss-link]')) {
+      try { localStorage.setItem('switchyard.linkPromoDismissed', '1'); } catch (_) {}
+      renderLinkBlurb();
+      toast('You can install Switchyard Link any time from Settings.', 'info');
+      return;
+    }
+    const btn = e.target.closest('[data-install-link], [data-site-install]');
+    if (!btn) return;
+    const isLink = btn.hasAttribute('data-install-link');
+    const repoUrl = isLink ? LINK_REPO : btn.dataset.siteInstall;
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Installing...';
+    try {
+      const res = await api('/api/mods', { method: 'POST', body: JSON.stringify({ repoUrl, installNow: true }) });
+      await refreshMods();
+      await loadDetected();
+      renderLinkBlurb();
+      renderSiteNews();
+      toast(isLink
+        ? 'Installed Switchyard Link. It starts working the next time you launch Railroader.'
+        : `Installed ${res.displayName || 'the mod'}. It loads the next time you start Railroader.`, 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+  });
+
   // --- New on railroadermods.com (from the last check) ---
   function renderSiteNews() {
     const box = $('#site-news');
     if (!box) return;
     const site = state.site;
     const fresh = (site && site.newMods) || [];
-    let dismissed = '';
-    try { dismissed = localStorage.getItem('switchyard.siteNewsDismissed') || ''; } catch (_) {}
-    if (fresh.length === 0 || dismissed === site.checkedAt) {
+    if (fresh.length === 0) {
       box.classList.add('hidden');
       box.innerHTML = '';
       return;
     }
-    const items = fresh.map((m) =>
-      `<li><a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.title)}</a>` +
-      (m.tagline ? ` <span class="site-news-tag">— ${esc(m.tagline)}</span>` : '') + '</li>').join('');
+    const items = fresh.map((m) => {
+      const action = m.queued
+        ? '<span class="tag tag-ok">Installs when the game closes</span>'
+        : (m.repo ? `<button class="btn btn-primary btn-xs" data-site-install="${esc(m.repo)}">Install</button>` : '');
+      return `<li>${action} <a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.title)}</a>` +
+        (m.tagline ? ` <span class="site-news-tag">— ${esc(m.tagline)}</span>` : '') + '</li>';
+    }).join('');
     box.innerHTML =
       `<div class="site-news-head"><strong>${fresh.length} new mod${fresh.length === 1 ? '' : 's'} on railroadermods.com</strong>` +
-      ` <span class="site-news-tag">posted since the previous check · ${site.modCount} mods on the site now</span>` +
+      ` <span class="site-news-tag">${site.modCount} mods on the site now</span>` +
       `<button class="btn btn-subtle btn-sm" id="site-news-dismiss">Dismiss</button></div><ul>${items}</ul>`;
     box.classList.remove('hidden');
-    $('#site-news-dismiss').addEventListener('click', () => {
-      try { localStorage.setItem('switchyard.siteNewsDismissed', site.checkedAt || ''); } catch (_) {}
+    $('#site-news-dismiss').addEventListener('click', async () => {
+      try {
+        const data = await api('/api/site/dismiss', { method: 'POST' });
+        state.site = data.site;
+      } catch (err) {
+        toast(err.message, 'error');
+      }
       renderSiteNews();
     });
   }
@@ -799,8 +889,8 @@
         toast(upd > 0 ? `${upd} mod update(s) available!` : 'All registered mods are up to date.', upd > 0 ? 'warn' : 'success');
       }
       const fresh = (state.site && state.site.newMods) || [];
-      if (fresh.length > 0) {
-        toast(`${fresh.length} new mod${fresh.length === 1 ? '' : 's'} on railroadermods.com since the last check.`, 'success');
+      if (fresh.length > 0 && !silent) {
+        toast(`${fresh.length} new mod${fresh.length === 1 ? '' : 's'} on railroadermods.com.`, 'success');
       }
     } catch (err) {
       if (!silent) toast('Check failed: ' + err.message, 'error');
