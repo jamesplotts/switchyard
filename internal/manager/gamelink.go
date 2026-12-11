@@ -56,14 +56,16 @@ type gameLink struct {
 	lastResult    string
 	lastResultAt  time.Time
 	openURL       func(string) error
+	notify        func(title, body string) error
 }
 
 // StartGameLink starts the background watcher that installs queued updates
 // once Railroader has closed. openURL is used to relaunch the game via Steam.
-func (m *Manager) StartGameLink(ctx context.Context, openURL func(string) error) {
+func (m *Manager) StartGameLink(ctx context.Context, openURL func(string) error, notify func(title, body string) error) {
 	m.game.mu.Lock()
 	m.game.startedAt = time.Now()
 	m.game.openURL = openURL
+	m.game.notify = notify
 	m.game.mu.Unlock()
 
 	go func() {
@@ -114,8 +116,14 @@ func (m *Manager) GameHeartbeat() {
 	m.game.mu.Unlock()
 }
 
-// GameExiting records that the game is quitting now.
-func (m *Manager) GameExiting() {
+// GameExiting records that the game is quitting now. relaunch, when given,
+// replaces the earlier choice of whether to start the game again afterwards.
+func (m *Manager) GameExiting(relaunch *bool) {
+	if relaunch != nil {
+		if q, _ := m.store.PendingUpdates(); len(q) > 0 {
+			_ = m.store.SetPendingUpdates(q, *relaunch)
+		}
+	}
 	m.game.mu.Lock()
 	m.game.lastBeat = time.Now()
 	m.game.exitRequested = true
@@ -233,7 +241,11 @@ func (m *Manager) applyQueuedUpdates(ctx context.Context) {
 	g.lastResult = result
 	g.lastResultAt = time.Now()
 	open := g.openURL
+	notify := g.notify
 	g.mu.Unlock()
+	if notify != nil {
+		_ = notify("Switchyard", result+".")
+	}
 	level := "success"
 	if len(failed) > 0 {
 		level = "warn"

@@ -761,7 +761,11 @@ func (s *Server) handleGameHeartbeat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGameExit(w http.ResponseWriter, r *http.Request) {
-	s.mgr.GameExiting()
+	var req struct {
+		Relaunch *bool `json:"relaunch"`
+	}
+	_ = decodeJSON(r, &req) // body is optional
+	s.mgr.GameExiting(req.Relaunch)
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -159,7 +159,7 @@ func main() {
 
 	linkCtx, stopLink := context.WithCancel(context.Background())
 	defer stopLink()
-	mgr.StartGameLink(linkCtx, openBrowser)
+	mgr.StartGameLink(linkCtx, openBrowser, desktopNotify)
 	portFile := writePortFile(store.Settings().ModsDir, ln.Addr().(*net.TCPAddr).Port)
 	defer func() {
 		if portFile != "" {
@@ -250,4 +250,23 @@ func writePortFile(modsDir string, port int) string {
 		return ""
 	}
 	return path
+}
+
+// desktopNotify shows a desktop notification, best effort.
+func desktopNotify(title, body string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		script := "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null;" +
+			"$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);" +
+			"$x = $t.GetElementsByTagName('text'); $x.Item(0).AppendChild($t.CreateTextNode($env:SY_TITLE)) > $null; $x.Item(1).AppendChild($t.CreateTextNode($env:SY_BODY)) > $null;" +
+			"[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Switchyard').Show([Windows.UI.Notifications.ToastNotification]::new($t))"
+		cmd = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+		cmd.Env = append(os.Environ(), "SY_TITLE="+title, "SY_BODY="+body)
+	case "darwin":
+		cmd = exec.Command("osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title, body)
+	default:
+		cmd = exec.Command("notify-send", "--app-name=Switchyard", title, body)
+	}
+	return cmd.Start()
 }
