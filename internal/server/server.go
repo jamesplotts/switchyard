@@ -769,10 +769,22 @@ func (s *Server) gameStatusPayload() map[string]any {
 	st := s.mgr.GameStatus()
 	return map[string]any{
 		"switchyardVersion": s.version,
+		"tracked":           s.countCheckable(),
 		"updates":           st.Updates,
 		"queued":            st.Queued,
 		"relaunch":          st.Relaunch,
 		"lastResult":        st.LastResult,
 		"lastResultAt":      st.LastResultAt,
 	}
+}
+
+// countCheckable counts mods linked to a repository (the ones Switchyard can check).
+func (s *Server) countCheckable() int {
+	n := 0
+	for _, m := range s.mgr.Store().ListMods() {
+		if strings.TrimSpace(m.RepoURL) != "" {
+			n++
+		}
+	}
+	return n
 }
