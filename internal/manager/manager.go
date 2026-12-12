@@ -744,6 +744,24 @@ func (m *Manager) InstallOrUpdate(ctx context.Context, id string) (*ModView, err
 	mod, _ = m.store.GetMod(id)
 
 	st := m.store.Settings()
+
+	// Never "update" to an older version: the copy on disk may be newer than Switchyard's record
+	// (installed by hand, or by a build that hasn't been released yet).
+	if !mod.Enabled || mod.InstalledFolder == "" {
+		// disabled or never installed: nothing on disk in Mods to compare
+	} else if info, perr := modinfo.ParseFile(filepath.Join(st.ModsDir, mod.InstalledFolder, "Info.json")); perr == nil {
+		disk := strings.TrimSpace(info.Version)
+		if disk != "" && !strings.Contains(disk, "__VERSION__") && rel.Version != "" && modinfo.CompareVersions(disk, rel.Version) > 0 {
+			_, _, _ = m.store.UpdateMod(id, func(cur *config.ModSource) {
+				cur.InstalledVersion = disk
+				cur.LastError = ""
+			})
+			m.logEvent("info", id, fmt.Sprintf("%s %s is already installed, newer than the latest release %s; left as it is.", mod.Name, disk, rel.Version))
+			m.notifyChanged(id)
+			return m.GetModView(id)
+		}
+	}
+
 	var dlURL, assetName string
 	if rel.Asset != nil {
 		dlURL = rel.Asset.DownloadURL

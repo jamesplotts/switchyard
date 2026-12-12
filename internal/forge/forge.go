@@ -3,6 +3,7 @@ package forge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -86,8 +87,8 @@ type RateLimitInfo struct {
 }
 
 var (
-	rateMu    sync.RWMutex
-	ghRate    RateLimitInfo
+	rateMu     sync.RWMutex
+	ghRate     RateLimitInfo
 	httpClient = &http.Client{
 		Timeout: 30 * time.Second,
 	}
@@ -345,6 +346,13 @@ func SelectBestAsset(assets []ReleaseAsset, filter string) *ReleaseAsset {
 	return nil
 }
 
+// ErrGitHubRateLimit is returned when the GitHub API refuses a request for the hourly limit.
+// Release lookups on github.com fall back to the website (which isn't limited) before giving up.
+var ErrGitHubRateLimit = errors.New("GitHub API rate limit exceeded (add a GitHub Personal Access Token in Settings to raise the limit from 60/hr to 5,000/hr)")
+
+// IsRateLimit reports whether err is (or wraps) the GitHub API rate limit.
+func IsRateLimit(err error) bool { return errors.Is(err, ErrGitHubRateLimit) }
+
 func doJSON(ctx context.Context, req *http.Request, out any, isGitHub bool) (int, error) {
 	req = req.WithContext(ctx)
 	req.Header.Set("User-Agent", "Switchyard-Railroader-ModManager/1.0")
@@ -369,8 +377,8 @@ func doJSON(ctx context.Context, req *http.Request, out any, isGitHub bool) (int
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg := extractAPIError(body)
-		if resp.StatusCode == 403 && isGitHub && resp.Header.Get("X-RateLimit-Remaining") == "0" {
-			return resp.StatusCode, fmt.Errorf("GitHub API rate limit exceeded (add a GitHub Personal Access Token in Settings to raise the limit from 60/hr to 5,000/hr)")
+		if (resp.StatusCode == 403 || resp.StatusCode == 429) && isGitHub && resp.Header.Get("X-RateLimit-Remaining") == "0" {
+			return resp.StatusCode, ErrGitHubRateLimit
 		}
 		if msg != "" {
 			return resp.StatusCode, fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)

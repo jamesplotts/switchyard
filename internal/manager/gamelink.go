@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"switchyard/internal/forge"
 	"sync"
 	"time"
 )
@@ -224,8 +225,8 @@ func (m *Manager) applyQueuedUpdates(ctx context.Context) {
 	for _, id := range queued {
 		var err error
 		for attempt := 0; attempt < updateRetries; attempt++ {
-			if _, err = m.InstallOrUpdate(ctx, id); err == nil {
-				break
+			if _, err = m.InstallOrUpdate(ctx, id); err == nil || forge.IsRateLimit(err) {
+				break // retries are for files still locked; waiting won't lift the GitHub limit
 			}
 			select {
 			case <-ctx.Done():

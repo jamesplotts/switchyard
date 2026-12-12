@@ -3,7 +3,11 @@ package forge
 import (
 	"context"
 	"fmt"
+	"html"
+	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -41,9 +45,9 @@ type ghTag struct {
 }
 
 type ghCommit struct {
-	SHA    string `json:"sha"`
+	SHA     string `json:"sha"`
 	HTMLURL string `json:"html_url"`
-	Commit struct {
+	Commit  struct {
 		Message   string `json:"message"`
 		Committer struct {
 			Date string `json:"date"`
@@ -84,6 +88,11 @@ func fetchGitHub(ctx context.Context, ref RepoRef, opts Options) (*ReleaseInfo, 
 	var releases []ghRelease
 	status, err := doJSON(ctx, req, &releases, true)
 	if err != nil {
+		if IsRateLimit(err) && apiBase == "https://api.github.com" && opts.Channel != ChannelPrerelease {
+			if rel, webErr := fetchGitHubWeb(ctx, ref, opts); webErr == nil {
+				return rel, nil
+			}
+		}
 		if status == 404 {
 			return nil, fmt.Errorf("GitHub repository %s not found (if private, add a GitHub Token in Settings)", ref.DisplayPath)
 		}
@@ -221,3 +230,78 @@ func fetchGitHubBranch(ctx context.Context, apiBase string, ref RepoRef, opts Op
 		AllAssets:       []ReleaseAsset{asset},
 	}, nil
 }
+
+// fetchGitHubWeb finds the latest release through github.com itself rather than the API, for when
+// the API's hourly limit is used up: /releases/latest redirects to the newest release's tag, and
+// /releases/expanded_assets/<tag> lists its downloads. Neither counts against the API limit.
+func fetchGitHubWeb(ctx context.Context, ref RepoRef, opts Options) (*ReleaseInfo, error) {
+	base := fmt.Sprintf("https://github.com/%s/%s", ref.Owner, ref.Repo)
+	noFollow := &http.Client{
+		Timeout:       httpClient.Timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	req, err := http.NewRequestWithContext(ctx, "HEAD", base+"/releases/latest", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Switchyard-Railroader-ModManager/1.0")
+	resp, err := noFollow.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body.Close()
+	loc := resp.Header.Get("Location")
+	i := strings.Index(loc, "/releases/tag/")
+	if resp.StatusCode/100 != 3 || i < 0 {
+		return nil, fmt.Errorf("no latest release on github.com")
+	}
+	tag, err := url.PathUnescape(loc[i+len("/releases/tag/"):])
+	if err != nil || tag == "" {
+		return nil, fmt.Errorf("bad release redirect %q", loc)
+	}
+
+	areq, err := http.NewRequestWithContext(ctx, "GET", base+"/releases/expanded_assets/"+url.PathEscape(tag), nil)
+	if err != nil {
+		return nil, err
+	}
+	areq.Header.Set("User-Agent", "Switchyard-Railroader-ModManager/1.0")
+	aresp, err := httpClient.Do(areq)
+	if err != nil {
+		return nil, err
+	}
+	defer aresp.Body.Close()
+	if aresp.StatusCode != 200 {
+		return nil, fmt.Errorf("HTTP %d listing release assets", aresp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(aresp.Body, 2<<20))
+	if err != nil {
+		return nil, err
+	}
+	prefix := fmt.Sprintf("/%s/%s/releases/download/", ref.Owner, ref.Repo)
+	seen := map[string]bool{}
+	var assets []ReleaseAsset
+	for _, m := range webAssetHref.FindAllStringSubmatch(string(body), -1) {
+		href := html.UnescapeString(m[1])
+		if !strings.HasPrefix(strings.ToLower(href), strings.ToLower(prefix)) || seen[href] {
+			continue
+		}
+		seen[href] = true
+		name, _ := url.PathUnescape(href[strings.LastIndex(href, "/")+1:])
+		assets = append(assets, ReleaseAsset{Name: name, DownloadURL: "https://github.com" + href})
+	}
+	assets = append(assets, ReleaseAsset{
+		Name:        fmt.Sprintf("%s-%s-source.zip", ref.Repo, tag),
+		DownloadURL: fmt.Sprintf("%s/archive/refs/tags/%s.zip", ref.CanonicalURL, tag),
+		IsSourceZip: true,
+	})
+	return &ReleaseInfo{
+		Repo:        ref,
+		Version:     tag,
+		ReleaseName: tag,
+		ReleaseURL:  base + "/releases/tag/" + url.PathEscape(tag),
+		Asset:       SelectBestAsset(assets, opts.AssetFilter),
+		AllAssets:   assets,
+	}, nil
+}
+
+var webAssetHref = regexp.MustCompile(`href="([^"]*/releases/download/[^"]*)"`)
