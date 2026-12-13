@@ -34,6 +34,10 @@
           <span>Mods Folder</span>
           <span class="nav-pill" id="nav-detected-count">—</span>
         </button>
+        <button class="nav-item" data-view="link">
+          <span class="nav-ico">⇄</span>
+          <span>Switchyard Link</span>
+        </button>
         <button class="nav-item" data-view="logs">
           <span class="nav-ico">≡</span>
           <span>Activity Log</span>
@@ -74,6 +78,7 @@
         <button class="nav-item active" data-view="mods">Mods <span class="nav-badge hidden" id="mobile-updates-badge">0</span></button>
         <button class="nav-item" data-view="discover">Discover</button>
         <button class="nav-item" data-view="detected">Folder</button>
+        <button class="nav-item" data-view="link">Link</button>
         <button class="nav-item" data-view="logs">Log</button>
         <button class="nav-item" data-view="settings">Settings</button>
       </nav>
@@ -238,6 +243,17 @@
             <p>Install a mod from a registered Git repo, or verify your Railroader Mods path under <strong>Settings</strong>.</p>
           </div>
         </div>
+      </section>
+
+      <!-- SWITCHYARD LINK VIEW -->
+      <section class="view" id="view-link">
+        <header class="view-header">
+          <div>
+            <h1>Switchyard Link</h1>
+            <p class="subtitle">In-game companion mod for Railroader 0.6+ — see mod updates and new railroadermods.com releases without leaving the game.</p>
+          </div>
+        </header>
+        <div id="link-page-body"></div>
       </section>
 
       <!-- ACTIVITY LOG VIEW -->
