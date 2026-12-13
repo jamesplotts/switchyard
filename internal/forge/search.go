@@ -102,6 +102,61 @@ func BuildGitHubModQuery(keyword, mode string) string {
 	}
 }
 
+// hiddenDiscoverRepos are repositories explicitly excluded from Discover results.
+var hiddenDiscoverRepos = map[string]bool{
+	"jamesplotts/railroader-mods": true,
+}
+
+// irrelevantDiscoverTerms identify repositories for other games or physical model
+// railroading that GitHub matches because it stems "railroader" to "railroad".
+var irrelevantDiscoverTerms = []string{
+	"minecraft", "forge-mod", "fabricmc", "neoforge", "immersive railroading", "create: steam",
+	"derail valley", "railroads online", "garry's mod", "garrys mod", "gmod",
+	"project zomboid", "projectzomboid", "pz-mod", "railroad tycoon",
+	"factorio", "satisfactory", "rimworld", "stardew", "cities: skylines",
+	"transport fever", "train sim world", "openrails", "trainz", "roblox",
+	"stormworks", "beamng", "farming simulator", "euro truck", "american truck", "openttd",
+	"model railroad", "model-railroad", "model railway", "model-railway",
+	"modeltrain", "model-trains", "dcc-ex", "loconet", "marklin", "jmri",
+	"esphome", "arduino", "diorama", "hobbyist supply",
+}
+
+// railroaderPositiveTerms confirm a GitHub repo is actually for the Railroader game
+// (rather than matching stemmed "railroad" / "railroading").
+var railroaderPositiveTerms = []string{
+	"railroader", "railloader", "strangecustoms", "strange customs",
+}
+
+// IsDiscoverResultRelevant reports whether a GitHub repository search hit belongs in
+// Switchyard's Discover tab (filtering out explicitly hidden repos and non-Railroader
+// projects matched via GitHub's "railroad" stemming).
+func IsDiscoverResultRelevant(it SearchResult) bool {
+	fn := strings.ToLower(strings.TrimSpace(it.FullName))
+	if hiddenDiscoverRepos[fn] {
+		return false
+	}
+	var b strings.Builder
+	b.WriteString(fn)
+	b.WriteByte(' ')
+	b.WriteString(strings.ToLower(it.Description))
+	for _, topic := range it.Topics {
+		b.WriteByte(' ')
+		b.WriteString(strings.ToLower(topic))
+	}
+	hay := b.String()
+	for _, bad := range irrelevantDiscoverTerms {
+		if strings.Contains(hay, bad) {
+			return false
+		}
+	}
+	for _, good := range railroaderPositiveTerms {
+		if strings.Contains(hay, good) {
+			return true
+		}
+	}
+	return false
+}
+
 // SearchGitHubMods queries GitHub's official Repository Search API for Railroader mod repos.
 // Works unauthenticated (10 req/min) or authenticated with a GitHub token (30 req/min).
 func SearchGitHubMods(ctx context.Context, keyword, mode, sortBy string, page int, token string) (*SearchResponse, error) {
@@ -139,7 +194,7 @@ func SearchGitHubMods(ctx context.Context, keyword, mode, sortBy string, page in
 
 	items := make([]SearchResult, 0, len(raw.Items))
 	for _, it := range raw.Items {
-		items = append(items, SearchResult{
+		sr := SearchResult{
 			FullName:    it.FullName,
 			Owner:       it.Owner.Login,
 			Name:        it.Name,
@@ -151,7 +206,11 @@ func SearchGitHubMods(ctx context.Context, keyword, mode, sortBy string, page in
 			Language:    it.Language,
 			Topics:      it.Topics,
 			Archived:    it.Archived,
-		})
+		}
+		if !IsDiscoverResultRelevant(sr) {
+			continue
+		}
+		items = append(items, sr)
 	}
 
 	return &SearchResponse{
@@ -186,7 +245,7 @@ func SearchGitHubDependency(ctx context.Context, identifier, token string) (*Sea
 				items := make([]SearchResult, 0, len(raw.Items))
 				for _, it := range raw.Items {
 					key := strings.ToLower(it.Repository.FullName)
-					if seen[key] {
+					if seen[key] || hiddenDiscoverRepos[key] {
 						continue
 					}
 					seen[key] = true

@@ -70,3 +70,68 @@ func TestBuildGitHubModQuery(t *testing.T) {
 		t.Errorf("mow query = %q", got)
 	}
 }
+
+func TestIsDiscoverResultRelevant(t *testing.T) {
+	cases := []struct {
+		name string
+		item SearchResult
+		want bool
+	}{
+		{
+			name: "real railroader mod",
+			item: SearchResult{FullName: "jamesplotts/brakeman", Description: "Railroader mod: a brakeman on the radio"},
+			want: true,
+		},
+		{
+			name: "railroader in repo name only",
+			item: SearchResult{FullName: "SgtMoloch/RailroaderNativeModSettings", Description: ""},
+			want: true,
+		},
+		{
+			name: "railroader topic only",
+			item: SearchResult{FullName: "someone/cool-ui", Description: "Better HUD", Topics: []string{"railroader"}},
+			want: true,
+		},
+		{
+			name: "explicitly hidden legacy catalog",
+			item: SearchResult{FullName: "jamesplotts/railroader-mods", Description: "Open-source Railroader 0.6+ mods catalog"},
+			want: false,
+		},
+		{
+			name: "minecraft Swe-Signal",
+			item: SearchResult{FullName: "VenomiXeD/Swe-Signal", Description: "A mod for Minecraft Forge, 1.20.1 & 1.21.1 that adds interactive animated Signals"},
+			want: false,
+		},
+		{
+			name: "derail valley",
+			item: SearchResult{FullName: "Specter242/DVRailroadContracts", Description: "Railroad Contracts for Derail Valley's stock map"},
+			want: false,
+		},
+		{
+			name: "garrys mod",
+			item: SearchResult{FullName: "SirMetaladon/railmancer", Description: "Python script for railroad route VMF's for use in Garry's Mod"},
+			want: false,
+		},
+		{
+			name: "project zomboid railroader mod",
+			item: SearchResult{FullName: "EthereumWorks/railroader-translations", Description: "Translations for Railroader, a working railroad for Project Zomboid B42", Topics: []string{"project-zomboid"}},
+			want: false,
+		},
+		{
+			name: "model railroad hardware",
+			item: SearchResult{FullName: "gar-codespace/Model_Railroad_Lighting_Interface-MRLI-", Description: "Granular control of model railroad or diorama lighting."},
+			want: false,
+		},
+		{
+			name: "railroads online",
+			item: SearchResult{FullName: "Railroads-Online-Modding/RROML", Description: "Mod loader for Railroads Online"},
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		if got := IsDiscoverResultRelevant(tc.item); got != tc.want {
+			t.Errorf("%s (%s): got %v, want %v", tc.name, tc.item.FullName, got, tc.want)
+		}
+	}
+}
