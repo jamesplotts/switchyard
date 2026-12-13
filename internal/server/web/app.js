@@ -10,6 +10,7 @@
     detected: [],
     logs: [],
     filter: 'all',
+    sort: 'action',
     search: '',
     activeView: 'mods',
     drawerModId: null,
@@ -268,9 +269,54 @@
     }
   }
 
+  function modActionRank(m) {
+    const isLocal = m.resolvedProvider === 'local';
+    if (!isLocal && m.installedVersion && m.hasUpdate) return 0; // Updatable
+    if (!isLocal && !m.installedVersion) return 1;               // Install
+    if (!isLocal && m.installedVersion) return 2;                // Up to date (Reinstall)
+    return 3;                                                    // Local (Link Repo)
+  }
+
+  function modStateRank(m) {
+    if (m.installedVersion && m.enabled) return 0;
+    if (m.installedVersion && !m.enabled) return 1;
+    return 2;
+  }
+
+  function compareModNames(a, b) {
+    return (a.displayName || a.name || '').localeCompare(
+      b.displayName || b.name || '',
+      undefined,
+      { sensitivity: 'base' }
+    );
+  }
+
+  function sortMods(list) {
+    const mode = state.sort || 'action';
+    return list.slice().sort((a, b) => {
+      if (mode === 'action') {
+        const d = modActionRank(a) - modActionRank(b);
+        if (d !== 0) return d;
+        return compareModNames(a, b);
+      }
+      if (mode === 'published') {
+        const ta = a.latestPublishedAt ? Date.parse(a.latestPublishedAt) || 0 : 0;
+        const tb = b.latestPublishedAt ? Date.parse(b.latestPublishedAt) || 0 : 0;
+        if (tb !== ta) return tb - ta;
+        return compareModNames(a, b);
+      }
+      if (mode === 'state') {
+        const d = modStateRank(a) - modStateRank(b);
+        if (d !== 0) return d;
+        return compareModNames(a, b);
+      }
+      return compareModNames(a, b);
+    });
+  }
+
   function filteredMods() {
     const q = state.search.trim().toLowerCase();
-    return state.mods.filter((m) => {
+    const list = state.mods.filter((m) => {
       if (state.filter === 'updates' && !m.hasUpdate) return false;
       if (state.filter === 'installed' && !m.installedVersion) return false;
       if (state.filter === 'local' && m.resolvedProvider !== 'local') return false;
@@ -283,6 +329,7 @@
       }
       return true;
     });
+    return sortMods(list);
   }
 
   function renderModTable() {
@@ -1538,6 +1585,11 @@
     if (!pill) return;
     state.filter = pill.dataset.filter;
     $$('#filter-pills .pill').forEach((p) => p.classList.toggle('active', p === pill));
+    renderModTable();
+  });
+
+  $('#mod-sort').addEventListener('change', (e) => {
+    state.sort = e.target.value;
     renderModTable();
   });
 
