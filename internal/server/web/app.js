@@ -25,6 +25,10 @@
       depLookup: '',
       results: null,
       error: '',
+      spotlightSlug: '',
+      spotlightMod: null,
+      spotlightLoading: false,
+      showSiteList: false,
     },
   };
 
@@ -142,6 +146,7 @@
       state.site = data.site || null;
       renderAll();
       renderSiteNews();
+      applyInitialRoute();
       connectSSE();
       loadDetected();
 
@@ -190,6 +195,7 @@
       renderStats();
       renderModTable();
       renderLinkBlurb();
+      renderDiscoverSpotlight();
       if (state.drawerModId) renderDrawer(state.drawerModId);
     } catch (_) {}
   }
@@ -850,7 +856,7 @@
           LINK_BLURB +
           `<ul class="link-highlights">` +
             `<li><strong>In-game update notices:</strong> Shows a compact lower-right notice when tracked mods have updates, lets you pick which ones to install, and queues them until Railroader exits (with an optional <em>Start Railroader again after updating</em> toggle).</li>` +
-            `<li><strong>New mods from railroadermods.com:</strong> Alerts you when new mods appear on railroadermods.com, with buttons to open the mod page or queue an install for when you quit.</li>` +
+            `<li><strong>New mods from railroadermods.com:</strong> Switchyard checks railroadermods.com and tells Switchyard Link when new mods appear, with buttons to open a summary in Switchyard&apos;s Discover tab (so you can click through yourself) or queue an install for when you quit.</li>` +
             `<li><strong>Local-only privacy:</strong> Switchyard Link never connects to the internet — it reads <code>switchyard.json</code> and talks only to Switchyard on <code>127.0.0.1</code>.</li>` +
             `<li><strong>First-time game setup:</strong> Turn on <em>Preferences → Features → Experimental → Allow Unsafe DLL Mods</em> in Railroader and enable <strong>Switchyard Link</strong> once on the main menu <strong>Mods</strong> screen.</li>` +
           `</ul>` +
@@ -900,9 +906,8 @@
       enableBtn.disabled = true;
       enableBtn.textContent = 'Enabling...';
       try {
-        await api(`/api/mods/${encodeURIComponent(link.mod.id)}/toggle`, {
+        await api(`/api/mods/${encodeURIComponent(link.mod.id)}/enable`, {
           method: 'POST',
-          body: JSON.stringify({ enabled: true }),
         });
         await refreshMods();
         await loadDetected();
@@ -1119,6 +1124,163 @@
   }
 
   // --- Discover on GitHub ---
+  function applyInitialRoute() {
+    const params = new URLSearchParams(window.location.search);
+    const view = (params.get('view') || '').toLowerCase();
+    const slug = (params.get('mod') || '').trim();
+    if (slug) {
+      state.discover.spotlightSlug = slug;
+      state.discover.showSiteList = false;
+      switchView('discover');
+      loadDiscoverSpotlight(slug);
+      return;
+    }
+    if (view === 'discover') {
+      state.discover.showSiteList = true;
+      switchView('discover');
+      renderDiscoverSpotlight();
+      return;
+    }
+    if (['mods', 'detected', 'link', 'logs', 'settings'].includes(view)) {
+      switchView(view);
+    }
+  }
+
+  async function loadDiscoverSpotlight(slug) {
+    state.discover.spotlightLoading = true;
+    const fromNews = ((state.site && state.site.newMods) || []).find(
+      (m) => (m.slug || '').toLowerCase() === slug.toLowerCase()
+    );
+    if (fromNews) {
+      state.discover.spotlightMod = { ...fromNews, isNew: true };
+    }
+    renderDiscoverSpotlight();
+    try {
+      const detail = await api(`/api/site/mod/${encodeURIComponent(slug)}`);
+      state.discover.spotlightMod = detail;
+    } catch (_) {
+      if (!state.discover.spotlightMod) {
+        state.discover.spotlightMod = {
+          slug,
+          title: slug,
+          url: `https://railroadermods.com/mod/${encodeURIComponent(slug)}`,
+        };
+      }
+    } finally {
+      state.discover.spotlightLoading = false;
+      renderDiscoverSpotlight();
+    }
+  }
+
+  function renderDiscoverSpotlight() {
+    const box = $('#discover-spotlight');
+    if (!box) return;
+
+    if (state.discover.spotlightSlug) {
+      const m = state.discover.spotlightMod;
+      if (!m && state.discover.spotlightLoading) {
+        box.innerHTML = `<div class="muted small">Loading mod details from railroadermods.com…</div>`;
+        box.classList.remove('hidden');
+        return;
+      }
+      if (!m) {
+        box.classList.add('hidden');
+        box.innerHTML = '';
+        return;
+      }
+      const modUrl = m.url || `https://railroadermods.com/mod/${encodeURIComponent(m.slug || state.discover.spotlightSlug)}`;
+      const reg = state.mods.find((x) =>
+        (m.identifier && (x.identifier || '').toLowerCase() === m.identifier.toLowerCase()) ||
+        (m.repo && x.repoCanonicalUrl && x.repoCanonicalUrl.toLowerCase().replace(/\/+$/, '') === m.repo.toLowerCase().replace(/\.git$/, '').replace(/\/+$/, ''))
+      );
+      const installed = (reg && reg.installedVersion) || (m.installed ? m.installedVersion : '');
+      const statusBadge = installed
+        ? `<span class="tag tag-ok">Installed ${esc(installed)}</span>`
+        : m.queued
+          ? `<span class="tag tag-ok">Installs when the game closes</span>`
+          : m.isNew
+            ? `<span class="tag tag-dll">New on railroadermods.com</span>`
+            : `<span class="tag">railroadermods.com</span>`;
+      let actionHtml = '';
+      if (!installed && !m.queued && m.repo) {
+        actionHtml = `<button class="btn btn-primary btn-sm" data-site-install="${esc(m.repo)}">⬇ Install in Switchyard</button>`;
+      } else if (reg) {
+        actionHtml = `<button class="btn btn-secondary btn-sm" data-discover-open="${esc(reg.id)}">View in Mods</button>`;
+      }
+      box.innerHTML =
+        `<div class="discover-spotlight-head">` +
+          `<div>` +
+            `<div class="discover-spotlight-eyebrow">${statusBadge}</div>` +
+            `<h3>${esc(m.title || m.slug)}</h3>` +
+          `</div>` +
+          `<button type="button" class="icon-btn" data-spotlight-close title="Dismiss">✕</button>` +
+        `</div>` +
+        `<p class="discover-spotlight-desc">${esc(m.tagline || 'View the mod page on railroadermods.com for full details, screenshots, and release notes.')}</p>` +
+        `<div class="discover-spotlight-url"><a href="${esc(modUrl)}" target="_blank" rel="noopener">${esc(modUrl)} ↗</a></div>` +
+        `<div class="discover-spotlight-actions">` +
+          `<a class="btn btn-secondary btn-sm" href="${esc(modUrl)}" target="_blank" rel="noopener">Open on railroadermods.com ↗</a>` +
+          actionHtml +
+        `</div>`;
+      box.classList.remove('hidden');
+      return;
+    }
+
+    if (state.discover.showSiteList) {
+      const fresh = (state.site && state.site.newMods) || [];
+      const count = (state.site && state.site.modCount) || 0;
+      const rows = fresh.length
+        ? fresh.map((m) => {
+            const url = m.url || `https://railroadermods.com/mod/${encodeURIComponent(m.slug)}`;
+            const btn = m.queued
+              ? '<span class="tag tag-ok">Installs when the game closes</span>'
+              : (m.repo ? `<button class="btn btn-primary btn-xs" data-site-install="${esc(m.repo)}">⬇ Install</button>` : '');
+            return `<li class="discover-site-item">` +
+              `<div class="discover-site-item-main">` +
+                `<a href="${esc(url)}" target="_blank" rel="noopener"><strong>${esc(m.title)}</strong> ↗</a>` +
+                (m.tagline ? `<div class="muted small">${esc(m.tagline)}</div>` : '') +
+              `</div>` +
+              `<div class="discover-site-item-actions">${btn}</div>` +
+            `</li>`;
+          }).join('')
+        : `<li class="muted small">No unread new mods right now.</li>`;
+      box.innerHTML =
+        `<div class="discover-spotlight-head">` +
+          `<div>` +
+            `<div class="discover-spotlight-eyebrow"><span class="tag tag-dll">railroadermods.com</span>${count ? ` <span class="muted small">${count} mods on the site</span>` : ''}</div>` +
+            `<h3>New on railroadermods.com</h3>` +
+          `</div>` +
+          `<button type="button" class="icon-btn" data-spotlight-close title="Dismiss">✕</button>` +
+        `</div>` +
+        `<ul class="discover-site-list">${rows}</ul>` +
+        `<div class="discover-spotlight-actions">` +
+          `<a class="btn btn-secondary btn-sm" href="https://railroadermods.com/" target="_blank" rel="noopener">Browse railroadermods.com ↗</a>` +
+        `</div>`;
+      box.classList.remove('hidden');
+      return;
+    }
+
+    box.classList.add('hidden');
+    box.innerHTML = '';
+  }
+
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('[data-spotlight-close]')) {
+      state.discover.spotlightSlug = '';
+      state.discover.spotlightMod = null;
+      state.discover.showSiteList = false;
+      renderDiscoverSpotlight();
+      if (window.location.search) {
+        try { window.history.replaceState(null, '', window.location.pathname); } catch (_) {}
+      }
+      return;
+    }
+    const openBtn = e.target.closest('#discover-spotlight [data-discover-open]');
+    if (openBtn) {
+      switchView('mods');
+      openDrawer(openBtn.dataset.discoverOpen);
+    }
+  });
+
   function switchView(v) {
     state.activeView = v;
     $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
@@ -1130,8 +1292,11 @@
     }
     if (v === 'logs') renderLogs();
     if (v === 'settings') renderSettings();
-    if (v === 'discover' && !state.discover.loaded && !state.discover.loading) {
-      runDiscoverSearch(1);
+    if (v === 'discover') {
+      renderDiscoverSpotlight();
+      if (!state.discover.loaded && !state.discover.loading) {
+        runDiscoverSearch(1);
+      }
     }
   }
 

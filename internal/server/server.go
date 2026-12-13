@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,7 +138,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/game/heartbeat", s.handleGameHeartbeat)
 	s.mux.HandleFunc("POST /api/game/exit", s.handleGameExit)
 	s.mux.HandleFunc("POST /api/site/dismiss", s.handleSiteDismiss)
+	s.mux.HandleFunc("GET /api/site/mod/{slug}", s.handleSiteMod)
 	s.mux.HandleFunc("POST /api/game/queue-new", s.handleGameQueueNew)
+	s.mux.HandleFunc("POST /api/game/open-mod", s.handleGameOpenMod)
 
 	// Embedded static UI.
 	staticFS, _ := fs.Sub(web.Assets, ".")
@@ -747,6 +750,52 @@ func (s *Server) handleGameQueueNew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.gameStatusPayload())
+}
+
+func validSiteSlug(s string) bool {
+	if s == "" || len(s) > 120 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) handleSiteMod(w http.ResponseWriter, r *http.Request) {
+	slug := strings.TrimSpace(r.PathValue("slug"))
+	if !validSiteSlug(slug) {
+		writeErr(w, http.StatusBadRequest, "invalid mod slug")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, s.mgr.LookupSiteMod(ctx, slug))
+}
+
+func (s *Server) handleGameOpenMod(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Slug string `json:"slug"`
+	}
+	_ = decodeJSON(r, &req) // body is optional (empty opens Discover news)
+	slug := strings.TrimSpace(req.Slug)
+	if slug != "" && !validSiteSlug(slug) {
+		writeErr(w, http.StatusBadRequest, "invalid mod slug")
+		return
+	}
+	s.mgr.GameHeartbeat()
+	target := "http://" + r.Host + "/?view=discover"
+	if slug != "" {
+		target += "&mod=" + url.QueryEscape(slug)
+	}
+	if err := s.mgr.OpenUI(target); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"url": target})
 }
 
 func (s *Server) handleSiteDismiss(w http.ResponseWriter, r *http.Request) {

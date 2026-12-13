@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -193,5 +194,82 @@ func TestServerBootstrapAndSecurity(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(localModDir, "Info.json")); err != nil {
 		t.Fatalf("expected ThirdPartyPack restored to ModsDir when re-enabled")
+	}
+}
+
+func TestGameOpenModAndSiteLookup(t *testing.T) {
+	base := t.TempDir()
+	store, err := config.OpenStore(filepath.Join(base, "data"), filepath.Join(base, "Mods"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetSiteCatalog(
+		[]string{"brakeman"},
+		[]config.SiteMod{{
+			Slug:       "brakeman",
+			Identifier: "jamesplotts/brakeman",
+			Title:      "Brakeman",
+			Tagline:    "Brakeman on the radio while switching.",
+			Repo:       "https://github.com/jamesplotts/brakeman",
+			URL:        "https://railroadermods.com/mod/brakeman",
+		}},
+		"2026-12-13T12:00:00Z",
+	); err != nil {
+		t.Fatal(err)
+	}
+	mgr := manager.New(store)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var opened string
+	mgr.StartGameLink(ctx, func(u string) error {
+		opened = u
+		return nil
+	}, nil)
+	srv := New(mgr, "0.5.0-test", nil)
+
+	// Open specific mod in Switchyard Discover tab.
+	req := newLocalReq("POST", "/api/game/open-mod", []byte(`{"slug":"brakeman"}`))
+	req.Header.Set("X-Switchyard-Request", "1")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("open-mod status = %d: %s", rec.Code, rec.Body.String())
+	}
+	wantURL := "http://127.0.0.1:17420/?view=discover&mod=brakeman"
+	if opened != wantURL {
+		t.Fatalf("opened = %q, want %q", opened, wantURL)
+	}
+
+	// Empty slug opens Discover news list.
+	req = newLocalReq("POST", "/api/game/open-mod", []byte(`{}`))
+	req.Header.Set("X-Switchyard-Request", "1")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || opened != "http://127.0.0.1:17420/?view=discover" {
+		t.Fatalf("empty open-mod status=%d opened=%q", rec.Code, opened)
+	}
+
+	// Invalid slug is rejected.
+	req = newLocalReq("POST", "/api/game/open-mod", []byte(`{"slug":"../evil"}`))
+	req.Header.Set("X-Switchyard-Request", "1")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid slug, got %d", rec.Code)
+	}
+
+	// Site mod lookup returns the stored description and link.
+	req = newLocalReq("GET", "/api/site/mod/brakeman", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("site mod lookup status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var detail manager.SiteModDetail
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Title != "Brakeman" || detail.Tagline != "Brakeman on the radio while switching." || detail.URL != "https://railroadermods.com/mod/brakeman" || !detail.IsNew {
+		t.Fatalf("unexpected site mod detail: %+v", detail)
 	}
 }

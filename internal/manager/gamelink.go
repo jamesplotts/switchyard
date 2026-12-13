@@ -117,6 +117,17 @@ func (m *Manager) GameHeartbeat() {
 	m.game.mu.Unlock()
 }
 
+// OpenUI opens a Switchyard web UI URL in the user's default browser.
+func (m *Manager) OpenUI(targetURL string) error {
+	m.game.mu.Lock()
+	open := m.game.openURL
+	m.game.mu.Unlock()
+	if open == nil {
+		return fmt.Errorf("browser opener not available")
+	}
+	return open(targetURL)
+}
+
 // GameExiting records that the game is quitting now. relaunch, when given,
 // replaces the earlier choice of whether to start the game again afterwards.
 func (m *Manager) GameExiting(relaunch *bool) {

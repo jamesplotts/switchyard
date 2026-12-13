@@ -37,6 +37,16 @@ type SiteNewMod struct {
 	Queued bool `json:"queued"`
 }
 
+// SiteModDetail is a railroadermods.com catalog entry enriched with local Switchyard state.
+type SiteModDetail struct {
+	config.SiteMod
+	IsNew            bool   `json:"isNew"`
+	Queued           bool   `json:"queued"`
+	Installed        bool   `json:"installed"`
+	InstalledVersion string `json:"installedVersion,omitempty"`
+	ModID            string `json:"modId,omitempty"`
+}
+
 var siteClient = &http.Client{Timeout: 20 * time.Second}
 
 // SiteNews returns the new mods not yet dismissed, leaving out ones already
@@ -215,16 +225,12 @@ func fetchSiteCatalog(ctx context.Context) ([]config.SiteMod, error) {
 		return nil, err
 	}
 	zips := map[string]siteZip{}
+	bySlug := map[string]config.SiteMod{}
+	out := make([]config.SiteMod, 0, len(raw))
 	for _, r := range raw {
 		if r.Repo != "" && installer.IsSiteURL(r.ZipURL) {
 			zips[siteRepoKey(r.Repo)] = siteZip{version: normVersion(r.Version), url: r.ZipURL}
 		}
-	}
-	siteZips.mu.Lock()
-	siteZips.byRepo, siteZips.at = zips, time.Now()
-	siteZips.mu.Unlock()
-	out := make([]config.SiteMod, 0, len(raw))
-	for _, r := range raw {
 		if strings.TrimSpace(r.Slug) == "" {
 			continue
 		}
@@ -232,11 +238,16 @@ func fetchSiteCatalog(ctx context.Context) ([]config.SiteMod, error) {
 		if title == "" {
 			title = r.Slug
 		}
-		out = append(out, config.SiteMod{
+		sm := config.SiteMod{
 			Slug: r.Slug, Identifier: r.Identifier, Title: title, Tagline: r.Tagline, Repo: r.Repo,
 			URL: siteModPage + r.Slug,
-		})
+		}
+		bySlug[strings.ToLower(r.Slug)] = sm
+		out = append(out, sm)
 	}
+	siteZips.mu.Lock()
+	siteZips.byRepo, siteZips.bySlug, siteZips.at = zips, bySlug, time.Now()
+	siteZips.mu.Unlock()
 	if len(out) == 0 {
 		// An empty list is more likely a site problem than every mod being removed.
 		return nil, fmt.Errorf("the list was empty")
@@ -262,7 +273,61 @@ type siteZip struct {
 var siteZips struct {
 	mu     sync.Mutex
 	byRepo map[string]siteZip
+	bySlug map[string]config.SiteMod
 	at     time.Time
+}
+
+// LookupSiteMod finds a railroadermods.com mod by slug from stored new mods or the
+// cached site catalog, refreshing the catalog if needed.
+func (m *Manager) LookupSiteMod(ctx context.Context, slug string) SiteModDetail {
+	slug = strings.TrimSpace(slug)
+	_, fresh, _ := m.store.SiteCatalog()
+	var mod *config.SiteMod
+	isNew := false
+	for i := range fresh {
+		if strings.EqualFold(fresh[i].Slug, slug) {
+			cp := fresh[i]
+			mod = &cp
+			isNew = true
+			break
+		}
+	}
+	if mod == nil {
+		siteZips.mu.Lock()
+		stale := siteZips.bySlug == nil || time.Since(siteZips.at) > 10*time.Minute
+		siteZips.mu.Unlock()
+		if stale {
+			_, _ = fetchSiteCatalog(ctx)
+		}
+		siteZips.mu.Lock()
+		if sm, ok := siteZips.bySlug[strings.ToLower(slug)]; ok {
+			cp := sm
+			mod = &cp
+		}
+		siteZips.mu.Unlock()
+	}
+	if mod == nil {
+		mod = &config.SiteMod{
+			Slug:  slug,
+			Title: slug,
+			URL:   siteModPage + slug,
+		}
+	} else if mod.URL == "" {
+		mod.URL = siteModPage + mod.Slug
+	}
+	detail := SiteModDetail{
+		SiteMod: *mod,
+		IsNew:   isNew,
+	}
+	if reg, ok := m.findRegistered(*mod); ok {
+		detail.ModID = reg.ID
+		detail.Queued = m.isQueued(reg.ID)
+		if reg.InstalledVersion != "" {
+			detail.Installed = true
+			detail.InstalledVersion = reg.InstalledVersion
+		}
+	}
+	return detail
 }
 
 func siteRepoKey(u string) string {

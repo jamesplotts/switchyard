@@ -961,6 +961,76 @@ code {
 .link-ref-row > span { min-width: 145px; }
 .link-ref-row a { color: var(--amber); word-break: break-all; }
 .link-ref-row a:hover { text-decoration: underline; }
+
+/* Discover spotlight (opened from Switchyard Link in game) */
+.discover-spotlight {
+  margin: 0 0 18px;
+  padding: 16px 18px;
+  border: 1px solid rgba(227, 168, 74, 0.45);
+  border-left: 3px solid var(--amber);
+  border-radius: 10px;
+  background: rgba(227, 168, 74, 0.06);
+}
+.discover-spotlight-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+.discover-spotlight-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.discover-spotlight h3 {
+  margin: 0;
+  font-size: 18px;
+  color: var(--text);
+}
+.discover-spotlight-desc {
+  margin: 8px 0 6px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.discover-spotlight-url {
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+.discover-spotlight-url a {
+  color: var(--amber);
+  word-break: break-all;
+}
+.discover-spotlight-url a:hover { text-decoration: underline; }
+.discover-spotlight-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
+}
+.discover-spotlight-actions a.btn { text-decoration: none; }
+.discover-site-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.discover-site-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.16);
+}
+.discover-site-item-main a { color: var(--amber); }
+.discover-site-item-main a:hover { text-decoration: underline; }
+.discover-site-item-actions { flex: 0 0 auto; }
 kbd {
   font-family: inherit;
   font-size: 0.85em;
