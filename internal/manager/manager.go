@@ -762,10 +762,13 @@ func (m *Manager) InstallOrUpdate(ctx context.Context, id string) (*ModView, err
 		}
 	}
 
-	var dlURL, assetName string
+	var dlURL, assetName, fallbackURL string
 	if rel.Asset != nil {
 		dlURL = rel.Asset.DownloadURL
 		assetName = rel.Asset.Name
+		if site := siteZipFor(ctx, mod.RepoURL, rel.Version); site != "" {
+			fallbackURL, dlURL = dlURL, site
+		}
 	}
 
 	req := installer.InstallRequest{
@@ -774,6 +777,7 @@ func (m *Manager) InstallOrUpdate(ctx context.Context, id string) (*ModView, err
 		Provider:          rel.Repo.Provider,
 		CloneURL:          rel.Repo.CloneURL,
 		DownloadURL:       dlURL,
+		FallbackURL:       fallbackURL,
 		AssetName:         assetName,
 		GitRef:            rel.GitRef,
 		Version:           rel.Version,

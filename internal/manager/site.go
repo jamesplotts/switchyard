@@ -11,9 +11,11 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"switchyard/internal/config"
+	"switchyard/internal/installer"
 )
 
 const (
@@ -206,10 +208,21 @@ func fetchSiteCatalog(ctx context.Context) ([]config.SiteMod, error) {
 		Title      string `json:"title"`
 		Tagline    string `json:"tagline"`
 		Repo       string `json:"repo"`
+		Version    string `json:"version"`
+		ZipURL     string `json:"zipUrl"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
 		return nil, err
 	}
+	zips := map[string]siteZip{}
+	for _, r := range raw {
+		if r.Repo != "" && installer.IsSiteURL(r.ZipURL) {
+			zips[siteRepoKey(r.Repo)] = siteZip{version: normVersion(r.Version), url: r.ZipURL}
+		}
+	}
+	siteZips.mu.Lock()
+	siteZips.byRepo, siteZips.at = zips, time.Now()
+	siteZips.mu.Unlock()
 	out := make([]config.SiteMod, 0, len(raw))
 	for _, r := range raw {
 		if strings.TrimSpace(r.Slug) == "" {
@@ -236,4 +249,49 @@ func plural(n int) string {
 		return ""
 	}
 	return "s"
+}
+
+// Mods listed on railroadermods.com are downloaded from the site's copy of the release (the one
+// it has virus-scanned and reviewed) when the site has the same version; the site counts the
+// download, and Switchyard falls back to the forge's own release asset if the site can't serve it.
+type siteZip struct {
+	version string
+	url     string
+}
+
+var siteZips struct {
+	mu     sync.Mutex
+	byRepo map[string]siteZip
+	at     time.Time
+}
+
+func siteRepoKey(u string) string {
+	u = strings.ToLower(strings.TrimSpace(u))
+	u = strings.TrimSuffix(strings.TrimSuffix(u, "/"), ".git")
+	u = strings.TrimPrefix(strings.TrimPrefix(u, "https://"), "http://")
+	return strings.TrimPrefix(u, "www.")
+}
+
+func normVersion(v string) string {
+	return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(v)), "v")
+}
+
+// siteZipFor returns the site's download link for this repo at this version, or "".
+func siteZipFor(ctx context.Context, repoURL, version string) string {
+	if repoURL == "" || version == "" {
+		return ""
+	}
+	siteZips.mu.Lock()
+	stale := siteZips.byRepo == nil || time.Since(siteZips.at) > 10*time.Minute
+	siteZips.mu.Unlock()
+	if stale {
+		_, _ = fetchSiteCatalog(ctx)
+	}
+	siteZips.mu.Lock()
+	defer siteZips.mu.Unlock()
+	z, ok := siteZips.byRepo[siteRepoKey(repoURL)]
+	if !ok || z.version != normVersion(version) {
+		return ""
+	}
+	return z.url
 }

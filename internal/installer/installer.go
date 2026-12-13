@@ -29,6 +29,7 @@ type InstallRequest struct {
 	Provider          string
 	CloneURL          string
 	DownloadURL       string
+	FallbackURL       string // tried if DownloadURL fails (the forge's own asset when DownloadURL is the site's copy)
 	AssetName         string
 	GitRef            string
 	Version           string
@@ -102,13 +103,21 @@ func Install(ctx context.Context, req InstallRequest, progress ProgressFunc) (*I
 	if req.DownloadURL != "" {
 		zipPath := filepath.Join(tmpDir, "download.zip")
 		report("downloading", 0, "Downloading "+fallbackStr(req.AssetName, "archive")+"...")
-		if err := downloadFile(ctx, req, zipPath, func(pct int, downloaded, total int64) {
+		progress := func(pct int, downloaded, total int64) {
 			if total > 0 {
 				report("downloading", pct, fmt.Sprintf("Downloading %s (%d%%)", fallbackStr(req.AssetName, "archive"), pct))
 			} else {
 				report("downloading", 50, fmt.Sprintf("Downloading %s (%s)", fallbackStr(req.AssetName, "archive"), formatBytes(downloaded)))
 			}
-		}); err != nil {
+		}
+		err := downloadFile(ctx, req, zipPath, progress)
+		if err != nil && req.FallbackURL != "" && req.FallbackURL != req.DownloadURL {
+			report("downloading", 0, "Site download failed ("+err.Error()+"); trying the release directly...")
+			alt := req
+			alt.DownloadURL = req.FallbackURL
+			err = downloadFile(ctx, alt, zipPath, progress)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("download failed: %w", err)
 		}
 		report("extracting", 70, "Extracting archive...")
@@ -405,7 +414,12 @@ func downloadFile(ctx context.Context, req InstallRequest, destPath string, onPr
 		return err
 	}
 	httpReq.Header.Set("User-Agent", "Switchyard-Railroader-ModManager/1.0")
-	switch req.Provider {
+	// Access tokens go only to the forge they belong to, never to railroadermods.com.
+	provider := req.Provider
+	if IsSiteURL(req.DownloadURL) {
+		provider = ""
+	}
+	switch provider {
 	case forge.ProviderGitHub:
 		if strings.TrimSpace(req.GitHubToken) != "" {
 			httpReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(req.GitHubToken))
@@ -782,4 +796,12 @@ func formatBytes(b int64) string {
 	default:
 		return fmt.Sprintf("%d B", b)
 	}
+}
+
+// SiteBase is railroadermods.com; downloads from it get no forge tokens.
+const SiteBase = "https://railroadermods.com/"
+
+// IsSiteURL reports whether u is on railroadermods.com.
+func IsSiteURL(u string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(u)), SiteBase)
 }
