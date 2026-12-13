@@ -9,13 +9,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"switchyard/internal/config"
 	"switchyard/internal/installer"
+	"switchyard/internal/modinfo"
 )
 
 const (
@@ -23,6 +26,8 @@ const (
 	siteCatalogURL = "https://railroadermods.com/mods.json"
 	siteModPage    = "https://railroadermods.com/mod/"
 )
+
+var siteHintURL = "https://railroadermods.com/api/v1/mods/"
 
 // SiteNews is the result of the last railroadermods.com check.
 type SiteNews struct {
@@ -228,21 +233,26 @@ func fetchSiteCatalog(ctx context.Context) ([]config.SiteMod, error) {
 	bySlug := map[string]config.SiteMod{}
 	out := make([]config.SiteMod, 0, len(raw))
 	for _, r := range raw {
-		if r.Repo != "" && installer.IsSiteURL(r.ZipURL) {
-			zips[siteRepoKey(r.Repo)] = siteZip{version: normVersion(r.Version), url: r.ZipURL}
+		slug := strings.TrimSpace(r.Slug)
+		if r.Repo != "" && slug != "" {
+			zipURL := ""
+			if installer.IsSiteURL(r.ZipURL) {
+				zipURL = r.ZipURL
+			}
+			zips[siteRepoKey(r.Repo)] = siteZip{slug: slug, version: normVersion(r.Version), url: zipURL}
 		}
-		if strings.TrimSpace(r.Slug) == "" {
+		if slug == "" {
 			continue
 		}
 		title := r.Title
 		if title == "" {
-			title = r.Slug
+			title = slug
 		}
 		sm := config.SiteMod{
-			Slug: r.Slug, Identifier: r.Identifier, Title: title, Tagline: r.Tagline, Repo: r.Repo,
-			URL: siteModPage + r.Slug,
+			Slug: slug, Identifier: r.Identifier, Title: title, Tagline: r.Tagline, Repo: r.Repo,
+			URL: siteModPage + slug,
 		}
-		bySlug[strings.ToLower(r.Slug)] = sm
+		bySlug[strings.ToLower(slug)] = sm
 		out = append(out, sm)
 	}
 	siteZips.mu.Lock()
@@ -266,6 +276,7 @@ func plural(n int) string {
 // it has virus-scanned and reviewed) when the site has the same version; the site counts the
 // download, and Switchyard falls back to the forge's own release asset if the site can't serve it.
 type siteZip struct {
+	slug    string
 	version string
 	url     string
 }
@@ -274,6 +285,7 @@ var siteZips struct {
 	mu     sync.Mutex
 	byRepo map[string]siteZip
 	bySlug map[string]config.SiteMod
+	hinted map[string]string // slug -> normalized version already hinted this session
 	at     time.Time
 }
 
@@ -355,8 +367,68 @@ func siteZipFor(ctx context.Context, repoURL, version string) string {
 	siteZips.mu.Lock()
 	defer siteZips.mu.Unlock()
 	z, ok := siteZips.byRepo[siteRepoKey(repoURL)]
-	if !ok || z.version != normVersion(version) {
+	if !ok || z.url == "" || z.version != normVersion(version) {
 		return ""
 	}
 	return z.url
+}
+
+// selectSiteReleaseHint decides whether a freshly checked repo release is newer
+// than what railroadermods.com currently lists and has not already been hinted
+// in this session. Returns the site slug to ping, or "".
+func selectSiteReleaseHint(repoURL, channel, version string, isPrerelease bool) string {
+	if repoURL == "" || version == "" || isPrerelease {
+		return ""
+	}
+	if channel != "" && channel != "release" {
+		return ""
+	}
+	siteZips.mu.Lock()
+	defer siteZips.mu.Unlock()
+	if siteZips.byRepo == nil || time.Since(siteZips.at) > 15*time.Minute {
+		return ""
+	}
+	z, ok := siteZips.byRepo[siteRepoKey(repoURL)]
+	if !ok || z.slug == "" {
+		return ""
+	}
+	if z.version != "" && modinfo.CompareVersions(version, z.version) <= 0 {
+		return ""
+	}
+	nv := normVersion(version)
+	if siteZips.hinted == nil {
+		siteZips.hinted = make(map[string]string)
+	}
+	if siteZips.hinted[z.slug] == nv {
+		return ""
+	}
+	siteZips.hinted[z.slug] = nv
+	return z.slug
+}
+
+// hintSiteRelease pings railroadermods.com in the background when Switchyard
+// spots a newer stable release on a repository the site already lists.
+func hintSiteRelease(repoURL, channel, version string, isPrerelease bool) {
+	slug := selectSiteReleaseHint(repoURL, channel, version, isPrerelease)
+	if slug == "" {
+		return
+	}
+	go sendSiteReleaseHint(slug)
+}
+
+func sendSiteReleaseHint(slug string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	endpoint := siteHintURL + url.PathEscape(slug) + "/release-hint"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("User-Agent", "Switchyard-Railroader-ModManager/1.0")
+	resp, err := siteClient.Do(req)
+	if err != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	resp.Body.Close()
 }

@@ -618,6 +618,10 @@ func (m *Manager) UpdateModConfig(ctx context.Context, id string, patch ModConfi
 
 // CheckOne checks a single registered repo for its latest version.
 func (m *Manager) CheckOne(ctx context.Context, id string) (*ModView, error) {
+	return m.checkOne(ctx, id, true)
+}
+
+func (m *Manager) checkOne(ctx context.Context, id string, hintSite bool) (*ModView, error) {
 	mod, ok := m.store.GetMod(id)
 	if !ok {
 		return nil, fmt.Errorf("mod %q not found", id)
@@ -654,6 +658,9 @@ func (m *Manager) CheckOne(ctx context.Context, id string) (*ModView, error) {
 		m.emit(Event{Type: "progress", ModID: id, Phase: "error", Percent: 100, Message: err.Error()})
 	} else {
 		m.emit(Event{Type: "progress", ModID: id, Phase: "done", Percent: 100, Message: "Checked " + rel.Version})
+		if hintSite && rel != nil {
+			hintSiteRelease(mod.RepoURL, mod.Channel, rel.Version, rel.IsPrerelease)
+		}
 	}
 	m.notifyChanged(id)
 	return m.GetModView(id)
@@ -667,7 +674,6 @@ func (m *Manager) CheckAll(ctx context.Context) []ModView {
 		defer close(siteDone)
 		m.CheckSite(ctx)
 	}()
-	defer func() { <-siteDone }()
 
 	mods := m.store.ListMods()
 	var gitMods []config.ModSource
@@ -677,6 +683,7 @@ func (m *Manager) CheckAll(ctx context.Context) []ModView {
 		}
 	}
 	if len(gitMods) == 0 {
+		<-siteDone
 		return m.ListModViews()
 	}
 	m.logEvent("info", "", fmt.Sprintf("Checking %d registered repositories for updates...", len(gitMods)))
@@ -689,10 +696,17 @@ func (m *Manager) CheckAll(ctx context.Context) []ModView {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			_, _ = m.CheckOne(ctx, id)
+			_, _ = m.checkOne(ctx, id, false)
 		}(mod.ID)
 	}
 	wg.Wait()
+	<-siteDone
+
+	for _, mod := range m.store.ListMods() {
+		if mod.Provider != forge.ProviderLocal && mod.LastError == "" && mod.LatestVersion != "" {
+			hintSiteRelease(mod.RepoURL, mod.Channel, mod.LatestVersion, mod.LatestIsPrerelease)
+		}
+	}
 
 	views := m.ListModViews()
 	updates := 0

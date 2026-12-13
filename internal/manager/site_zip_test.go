@@ -1,6 +1,8 @@
 package manager
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -18,7 +20,7 @@ func TestSiteZipMatching(t *testing.T) {
 		t.Fatal("IsSiteURL")
 	}
 	siteZips.mu.Lock()
-	siteZips.byRepo = map[string]siteZip{siteRepoKey("https://github.com/jamesplotts/cruisin"): {version: "0.2.8", url: "https://railroadermods.com/api/v1/download/330"}}
+	siteZips.byRepo = map[string]siteZip{siteRepoKey("https://github.com/jamesplotts/cruisin"): {slug: "cruisin", version: "0.2.8", url: "https://railroadermods.com/api/v1/download/330"}}
 	siteZips.at = time.Now()
 	siteZips.mu.Unlock()
 	if got := siteZipFor(nil, "https://github.com/jamesplotts/cruisin", "v0.2.8"); got == "" {
@@ -26,5 +28,63 @@ func TestSiteZipMatching(t *testing.T) {
 	}
 	if got := siteZipFor(nil, "https://github.com/jamesplotts/cruisin", "v0.2.9"); got != "" {
 		t.Fatal("a different version must not use the site copy")
+	}
+}
+
+func TestSiteReleaseHintSelectionAndSend(t *testing.T) {
+	const repo = "https://github.com/jamesplotts/hotbar"
+	siteZips.mu.Lock()
+	siteZips.byRepo = map[string]siteZip{
+		siteRepoKey(repo): {slug: "hotbar", version: "0.1.3", url: "https://railroadermods.com/api/v1/download/100"},
+	}
+	siteZips.hinted = nil
+	siteZips.at = time.Now()
+	siteZips.mu.Unlock()
+
+	// Same or older version must not hint.
+	if got := selectSiteReleaseHint(repo, "release", "v0.1.3", false); got != "" {
+		t.Fatalf("same version hinted %q", got)
+	}
+	if got := selectSiteReleaseHint(repo, "release", "0.1.2", false); got != "" {
+		t.Fatalf("older version hinted %q", got)
+	}
+	// Prereleases, branch channels, and unlisted repos must not hint.
+	if got := selectSiteReleaseHint(repo, "release", "v0.1.4", true); got != "" {
+		t.Fatalf("prerelease hinted %q", got)
+	}
+	if got := selectSiteReleaseHint(repo, "branch", "v0.1.4", false); got != "" {
+		t.Fatalf("branch channel hinted %q", got)
+	}
+	if got := selectSiteReleaseHint("https://github.com/someone/unlisted", "release", "v1.0.0", false); got != "" {
+		t.Fatalf("unlisted repo hinted %q", got)
+	}
+	// Strictly newer stable release should hint once, then deduplicate for that version.
+	if got := selectSiteReleaseHint(repo, "release", "v0.1.4", false); got != "hotbar" {
+		t.Fatalf("newer release: got %q, want hotbar", got)
+	}
+	if got := selectSiteReleaseHint(repo, "release", "0.1.4", false); got != "" {
+		t.Fatalf("duplicate hint for same version: got %q, want empty", got)
+	}
+	// A subsequent newer release should hint again.
+	if got := selectSiteReleaseHint(repo, "", "v0.1.5", false); got != "hotbar" {
+		t.Fatalf("next newer release: got %q, want hotbar", got)
+	}
+
+	// Verify HTTP POST shape of sendSiteReleaseHint.
+	var gotMethod, gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	prev := siteHintURL
+	siteHintURL = srv.URL + "/api/v1/mods/"
+	defer func() { siteHintURL = prev }()
+
+	sendSiteReleaseHint("hotbar")
+	if gotMethod != http.MethodPost || gotPath != "/api/v1/mods/hotbar/release-hint" {
+		t.Fatalf("unexpected hint request: %s %s", gotMethod, gotPath)
 	}
 }
