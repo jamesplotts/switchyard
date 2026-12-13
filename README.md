@@ -4,6 +4,8 @@
 
 Register any GitHub, GitLab, Codeberg/Gitea, or generic Git repository, search GitHub for open-source Railroader mods, check for new releases with one click, and install or update mods straight into your Railroader `Mods/` folder — with staged enable/disable toggling, automatic version backups & rollback, full dependency/conflict/pin tracking, and cross-platform Windows, Linux/Steam Deck, and macOS support.
 
+![Switchyard web UI showing registered Railroader mods](docs/switchyard.png)
+
 ## Install
 
 ### Windows (One-Line PowerShell Installer — Creates Start Menu & Desktop Icon)
