@@ -209,3 +209,61 @@ func TestFlatAndWrappedAndSourceArchiveLayouts(t *testing.T) {
 		t.Fatalf("expected zip-slip error, got %v", err)
 	}
 }
+
+func TestInspectZipMods(t *testing.T) {
+	// 1. Valid MoW data mod
+	dataZip := makeTestZip(t, map[string]string{
+		"Saltys Freight Trucks/Info.json":        `{"identifier":"scdn/freight-trucks","name":"Saltys Freight Trucks","version":"1.0.3","author":"Salty Canadian"}`,
+		"Saltys Freight Trucks/Definitions.json": `{}`,
+	})
+	cands, err := InspectZipMods(dataZip)
+	if err != nil || len(cands) != 1 || cands[0].Info.EffectiveID() != "scdn/freight-trucks" || cands[0].FolderName != "Saltys Freight Trucks" || cands[0].HasDLL {
+		t.Fatalf("unexpected data mod inspect: cands=%+v err=%v", cands, err)
+	}
+
+	// 2. Valid MoW DLL mod
+	dllZip := makeTestZip(t, map[string]string{
+		"MyMod/Info.json": `{"identifier":"user/mymod","name":"MyMod","version":"0.2.0","assemblies":["MyMod.dll"]}`,
+		"MyMod/MyMod.dll": "binary",
+	})
+	cands, err = InspectZipMods(dllZip)
+	if err != nil || len(cands) != 1 || !cands[0].HasDLL {
+		t.Fatalf("unexpected dll mod inspect: cands=%+v err=%v", cands, err)
+	}
+
+	// 3. Reject C# source zip missing declared DLL
+	srcZip := makeTestZip(t, map[string]string{
+		"MyMod/Info.json":  `{"identifier":"user/mymod","name":"MyMod","version":"0.2.0","assemblies":["MyMod.dll"]}`,
+		"MyMod/ModEntry.cs": "class X {}",
+	})
+	if _, err := InspectZipMods(srcZip); err == nil || !strings.Contains(err.Error(), "missing compiled DLL") {
+		t.Fatalf("expected missing compiled DLL rejection, got %v", err)
+	}
+
+	// 4. Reject legacy UMM / pre-0.6 Railloader manifest
+	ummZip := makeTestZip(t, map[string]string{
+		"LegacyMod/Info.json":     `{"Id":"LegacyMod","DisplayName":"Legacy","Version":"1.0.0","AssemblyName":"Legacy.dll","EntryMethod":"Legacy.Main.Load"}`,
+		"LegacyMod/Legacy.dll":    "old",
+	})
+	if _, err := InspectZipMods(ummZip); err == nil || !strings.Contains(err.Error(), "legacy") {
+		t.Fatalf("expected legacy UMM rejection, got %v", err)
+	}
+
+	// 5. Reject non-mod zip
+	nonModZip := makeTestZip(t, map[string]string{
+		"README.txt": "hello world",
+	})
+	if _, err := InspectZipMods(nonModZip); err == nil {
+		t.Fatalf("expected non-mod zip to be rejected")
+	}
+
+	// 6. Multi-mod zip returns both side-by-side mods
+	multiZip := makeTestZip(t, map[string]string{
+		"ModA/Info.json": `{"identifier":"user/moda","name":"Mod A","version":"1.0.0"}`,
+		"ModB/Info.json": `{"identifier":"user/modb","name":"Mod B","version":"2.0.0"}`,
+	})
+	cands, err = InspectZipMods(multiZip)
+	if err != nil || len(cands) != 2 {
+		t.Fatalf("expected 2 candidates from multi-mod zip, got %+v err=%v", cands, err)
+	}
+}

@@ -9,6 +9,7 @@
     mods: [],
     detected: [],
     logs: [],
+    watch: null,
     filter: 'all',
     sort: 'action',
     search: '',
@@ -145,8 +146,10 @@
       state.mods = data.mods || [];
       state.logs = data.logs || [];
       state.site = data.site || null;
+      state.watch = data.watch || null;
       renderAll();
       renderSiteNews();
+      renderWatchPending();
       applyInitialRoute();
       connectSSE();
       loadDetected();
@@ -192,6 +195,7 @@
       state.mods = data.mods || [];
       if (data.system) state.system = data.system;
       if (data.site) { state.site = data.site; renderSiteNews(); }
+      if (data.watch) { state.watch = data.watch; renderWatchPending(); renderWatchStatus(); }
       renderSidebar();
       renderStats();
       renderModTable();
@@ -546,9 +550,13 @@
   function renderSettings() {
     const s = state.settings || {};
     $('#set-mods-dir').value = s.modsDir || '';
+    $('#set-watch-dir').value = s.watchDir || '';
+    $('#set-watch-auto').checked = !!s.watchAutoInstall;
+    $('#set-watch-delete').checked = !!s.watchDeleteAfterInstall;
     $('#set-check-startup').checked = !!s.checkOnStartup;
     $('#set-max-backups').value = s.maxBackupsPerMod || 5;
     $('#set-data-dir').textContent = state.system?.dataDir || '—';
+    renderWatchStatus();
 
     $('#status-gh-token').innerHTML = s.hasGitHubToken ? '<span class="text-green">● Saved</span>' : '<span class="muted">Not set</span>';
     $('#status-gl-token').innerHTML = s.hasGitLabToken ? '<span class="text-green">● Saved</span>' : '<span class="muted">Not set</span>';
@@ -1033,6 +1041,117 @@
       toast(err.message, 'error');
       btn.disabled = false;
       btn.textContent = label;
+    }
+  });
+
+  // --- Mod Download Watch Folder ---
+  function renderWatchStatus() {
+    const line = $('#watch-status-line');
+    const scanBtn = $('#btn-watch-scan');
+    const openBtn = $('#btn-open-watch-dir');
+    if (!line) return;
+    const w = state.watch;
+    if (!w || !w.active) {
+      line.innerHTML = 'Watch folder disabled. Enter a folder path and click <strong>Save Settings</strong> to start watching.';
+      if (scanBtn) scanBtn.disabled = true;
+      if (openBtn) openBtn.disabled = true;
+      return;
+    }
+    if (scanBtn) scanBtn.disabled = !w.dirExists;
+    if (openBtn) openBtn.disabled = false;
+    const parts = [];
+    if (w.dirExists) {
+      parts.push(`<span class="text-green">● Watching ${esc(w.resolvedDir || w.watchDir)}</span>`);
+    } else {
+      parts.push(`<span class="text-amber">⚠ Folder does not exist yet: ${esc(w.resolvedDir || w.watchDir)}</span>`);
+    }
+    parts.push(w.autoInstall ? 'Auto-install: ON' : 'Auto-install: OFF (prompts in Mods)');
+    parts.push(w.deleteAfterInstall ? 'Delete zip after install: ON' : 'Delete zip after install: OFF');
+    const nPending = (w.pending || []).length;
+    if (nPending > 0) parts.push(`${nPending} zip${nPending === 1 ? '' : 's'} waiting`);
+    line.innerHTML = parts.join(' &nbsp;·&nbsp; ');
+  }
+
+  function renderWatchPending() {
+    const box = $('#watch-pending');
+    if (!box) return;
+    const list = (state.watch && state.watch.pending) || [];
+    if (list.length === 0) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+    const items = list.map((z) => {
+      const modLabels = (z.mods || []).map((m) => {
+        const tag = m.isDll ? '<span class="tag tag-dll">DLL</span>' : '<span class="tag tag-data">Data</span>';
+        const ver = m.version ? ` <span class="mono muted">${esc(m.version)}</span>` : '';
+        return `<strong>${esc(m.name)}</strong>${ver} ${tag}`;
+      }).join(' · ');
+      const sizeStr = formatBytes(z.sizeBytes);
+      const noteHtml = z.note ? `<div class="watch-pending-note">⚠ ${esc(z.note)}</div>` : '';
+      return `<li class="watch-pending-item">` +
+        `<div class="watch-pending-info">` +
+          `<div>${modLabels || `<strong>${esc(z.fileName)}</strong>`}</div>` +
+          `<div class="small muted mono">${esc(z.fileName)}${sizeStr ? ' · ' + esc(sizeStr) : ''}</div>` +
+          noteHtml +
+        `</div>` +
+        `<div class="watch-pending-actions">` +
+          `<button class="btn btn-primary btn-xs" data-watch-install="${esc(z.fileName)}">⬇ Install</button>` +
+          `<button class="btn btn-subtle btn-xs" data-watch-dismiss="${esc(z.fileName)}">Dismiss</button>` +
+        `</div>` +
+      `</li>`;
+    }).join('');
+    const delHint = state.watch && state.watch.deleteAfterInstall ? ' (deletes zip after install)' : '';
+    box.innerHTML =
+      `<div class="watch-pending-head">` +
+        `<strong>${list.length} mod zip${list.length === 1 ? '' : 's'} ready in Watch Folder</strong>` +
+        `<span class="site-news-tag">${esc(state.watch.resolvedDir || state.watch.watchDir || '')}${delHint}</span>` +
+        `<button class="btn btn-subtle btn-sm" data-watch-dismiss="">Dismiss All</button>` +
+      `</div>` +
+      `<ul class="watch-pending-list">${items}</ul>`;
+    box.classList.remove('hidden');
+  }
+
+  document.addEventListener('click', async (e) => {
+    const instBtn = e.target.closest('[data-watch-install]');
+    if (instBtn) {
+      const fileName = instBtn.dataset.watchInstall;
+      const orig = instBtn.textContent;
+      instBtn.disabled = true;
+      instBtn.textContent = 'Installing...';
+      try {
+        const res = await api('/api/watch/install', {
+          method: 'POST',
+          body: JSON.stringify({ fileName }),
+        });
+        state.mods = res.mods || state.mods;
+        state.watch = res.watch || state.watch;
+        renderAll();
+        renderWatchPending();
+        loadDetected();
+        const names = (res.installed || []).map((v) => v.displayName).join(', ');
+        toast(`Installed ${names || fileName}!`, 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+        instBtn.disabled = false;
+        instBtn.textContent = orig;
+      }
+      return;
+    }
+    const disBtn = e.target.closest('[data-watch-dismiss]');
+    if (disBtn) {
+      const fileName = disBtn.dataset.watchDismiss;
+      try {
+        const res = await api('/api/watch/dismiss', {
+          method: 'POST',
+          body: JSON.stringify({ fileName }),
+        });
+        state.watch = res.watch || state.watch;
+        renderWatchPending();
+        renderWatchStatus();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
     }
   });
 
@@ -1993,11 +2112,50 @@
     }
   });
 
+  $('#btn-watch-scan').addEventListener('click', async () => {
+    const btn = $('#btn-watch-scan');
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Scanning...';
+    try {
+      const res = await api('/api/watch/scan', { method: 'POST', body: '{}' });
+      state.watch = res.watch || state.watch;
+      renderWatchPending();
+      renderWatchStatus();
+      if (res.found > 0) {
+        toast(`Found ${res.found} viable mod zip(s) in watch folder — ready to install on the Mods tab.`, 'success');
+      } else {
+        toast('No viable Railroader 0.6+ mod zips found in watch folder.', 'info');
+      }
+    } catch (err) {
+      toast('Watch folder scan failed: ' + err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  });
+
+  $('#btn-open-watch-dir').addEventListener('click', async () => {
+    const target = (state.watch && (state.watch.resolvedDir || state.watch.watchDir)) || $('#set-watch-dir').value.trim();
+    if (!target) {
+      toast('Save a watch folder path first.', 'warn');
+      return;
+    }
+    try {
+      await api('/api/open-folder', { method: 'POST', body: JSON.stringify({ path: target }) });
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
   $('#settings-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
       const payload = {
         modsDir: $('#set-mods-dir').value.trim(),
+        watchDir: $('#set-watch-dir').value.trim(),
+        watchAutoInstall: $('#set-watch-auto').checked,
+        watchDeleteAfterInstall: $('#set-watch-delete').checked,
         checkOnStartup: $('#set-check-startup').checked,
         maxBackupsPerMod: parseInt($('#set-max-backups').value, 10) || 5,
         githubToken: $('#set-gh-token').value.trim(),
@@ -2010,11 +2168,13 @@
       const data = await api('/api/settings', { method: 'PUT', body: JSON.stringify(payload) });
       state.settings = data.settings;
       state.mods = data.mods || state.mods;
+      state.watch = data.watch || state.watch;
       state.clearTokens = { gh: false, gl: false, gt: false };
       $('#set-gh-token').value = '';
       $('#set-gl-token').value = '';
       $('#set-gt-token').value = '';
       renderAll();
+      renderWatchPending();
       loadDetected();
       toast('Settings saved.', 'success');
     } catch (err) {

@@ -124,6 +124,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/pack/import", s.handleImportPack)
 	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	s.mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
+	s.mux.HandleFunc("GET /api/watch", s.handleWatchStatus)
+	s.mux.HandleFunc("POST /api/watch/scan", s.handleWatchScan)
+	s.mux.HandleFunc("POST /api/watch/install", s.handleWatchInstall)
+	s.mux.HandleFunc("POST /api/watch/dismiss", s.handleWatchDismiss)
 	s.mux.HandleFunc("GET /api/app-install/status", s.handleAppInstallStatus)
 	s.mux.HandleFunc("POST /api/app-install", s.handleAppInstall)
 	s.mux.HandleFunc("POST /api/app-uninstall", s.handleAppUninstall)
@@ -149,22 +153,28 @@ func (s *Server) routes() {
 }
 
 type safeSettings struct {
-	ModsDir          string `json:"modsDir"`
-	HasGitHubToken   bool   `json:"hasGitHubToken"`
-	HasGitLabToken   bool   `json:"hasGitLabToken"`
-	HasGiteaToken    bool   `json:"hasGiteaToken"`
-	CheckOnStartup   bool   `json:"checkOnStartup"`
-	MaxBackupsPerMod int    `json:"maxBackupsPerMod"`
+	ModsDir                 string `json:"modsDir"`
+	WatchDir                string `json:"watchDir"`
+	WatchAutoInstall        bool   `json:"watchAutoInstall"`
+	WatchDeleteAfterInstall bool   `json:"watchDeleteAfterInstall"`
+	HasGitHubToken          bool   `json:"hasGitHubToken"`
+	HasGitLabToken          bool   `json:"hasGitLabToken"`
+	HasGiteaToken           bool   `json:"hasGiteaToken"`
+	CheckOnStartup          bool   `json:"checkOnStartup"`
+	MaxBackupsPerMod        int    `json:"maxBackupsPerMod"`
 }
 
 func toSafeSettings(st config.Settings) safeSettings {
 	return safeSettings{
-		ModsDir:          st.ModsDir,
-		HasGitHubToken:   strings.TrimSpace(st.GitHubToken) != "",
-		HasGitLabToken:   strings.TrimSpace(st.GitLabToken) != "",
-		HasGiteaToken:    strings.TrimSpace(st.GiteaToken) != "",
-		CheckOnStartup:   st.CheckOnStartup,
-		MaxBackupsPerMod: st.MaxBackupsPerMod,
+		ModsDir:                 st.ModsDir,
+		WatchDir:                st.WatchDir,
+		WatchAutoInstall:        st.WatchAutoInstall,
+		WatchDeleteAfterInstall: st.WatchDeleteAfterInstall,
+		HasGitHubToken:          strings.TrimSpace(st.GitHubToken) != "",
+		HasGitLabToken:          strings.TrimSpace(st.GitLabToken) != "",
+		HasGiteaToken:           strings.TrimSpace(st.GiteaToken) != "",
+		CheckOnStartup:          st.CheckOnStartup,
+		MaxBackupsPerMod:        st.MaxBackupsPerMod,
 	}
 }
 
@@ -177,6 +187,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"mods":       s.mgr.ListModViews(),
 		"logs":       s.mgr.Logs(),
 		"site":       s.mgr.SiteNews(),
+		"watch":      s.mgr.WatchStatus(),
 	})
 }
 
@@ -185,6 +196,7 @@ func (s *Server) handleListMods(w http.ResponseWriter, r *http.Request) {
 		"mods":   s.mgr.ListModViews(),
 		"system": s.mgr.SystemInfo(),
 		"site":   s.mgr.SiteNews(),
+		"watch":  s.mgr.WatchStatus(),
 	})
 }
 
@@ -529,24 +541,37 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ModsDir          *string `json:"modsDir"`
-		GitHubToken      *string `json:"githubToken"`
-		ClearGitHubToken bool    `json:"clearGitHubToken"`
-		GitLabToken      *string `json:"gitlabToken"`
-		ClearGitLabToken bool    `json:"clearGitLabToken"`
-		GiteaToken       *string `json:"giteaToken"`
-		ClearGiteaToken  bool    `json:"clearGiteaToken"`
-		CheckOnStartup   *bool   `json:"checkOnStartup"`
-		MaxBackupsPerMod *int    `json:"maxBackupsPerMod"`
+		ModsDir                 *string `json:"modsDir"`
+		WatchDir                *string `json:"watchDir"`
+		WatchAutoInstall        *bool   `json:"watchAutoInstall"`
+		WatchDeleteAfterInstall *bool   `json:"watchDeleteAfterInstall"`
+		GitHubToken             *string `json:"githubToken"`
+		ClearGitHubToken        bool    `json:"clearGitHubToken"`
+		GitLabToken             *string `json:"gitlabToken"`
+		ClearGitLabToken        bool    `json:"clearGitLabToken"`
+		GiteaToken              *string `json:"giteaToken"`
+		ClearGiteaToken         bool    `json:"clearGiteaToken"`
+		CheckOnStartup          *bool   `json:"checkOnStartup"`
+		MaxBackupsPerMod        *int    `json:"maxBackupsPerMod"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
+	prevWatchDir := manager.ResolveWatchDir(s.mgr.Store().Settings().WatchDir)
 	updated, err := s.mgr.Store().UpdateSettings(func(st *config.Settings) {
 		if body.ModsDir != nil {
 			st.ModsDir = strings.TrimSpace(*body.ModsDir)
+		}
+		if body.WatchDir != nil {
+			st.WatchDir = strings.TrimSpace(*body.WatchDir)
+		}
+		if body.WatchAutoInstall != nil {
+			st.WatchAutoInstall = *body.WatchAutoInstall
+		}
+		if body.WatchDeleteAfterInstall != nil {
+			st.WatchDeleteAfterInstall = *body.WatchDeleteAfterInstall
 		}
 		if body.ClearGitHubToken {
 			st.GitHubToken = ""
@@ -574,9 +599,64 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if manager.ResolveWatchDir(updated.WatchDir) != prevWatchDir {
+		s.mgr.ResetWatchBaseline()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings": toSafeSettings(updated),
 		"mods":     s.mgr.ListModViews(),
+		"watch":    s.mgr.WatchStatus(),
+	})
+}
+
+func (s *Server) handleWatchStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.mgr.WatchStatus())
+}
+
+func (s *Server) handleWatchScan(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	found, err := s.mgr.ScanWatchFolder(ctx)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"found": found,
+		"watch": s.mgr.WatchStatus(),
+	})
+}
+
+func (s *Server) handleWatchInstall(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		FileName string `json:"fileName"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	views, err := s.mgr.InstallWatchedZip(ctx, body.FileName)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"installed": views,
+		"mods":      s.mgr.ListModViews(),
+		"watch":     s.mgr.WatchStatus(),
+	})
+}
+
+func (s *Server) handleWatchDismiss(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		FileName string `json:"fileName"`
+	}
+	_ = decodeJSON(r, &body)
+	s.mgr.DismissWatchedZip(body.FileName)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"watch": s.mgr.WatchStatus(),
 	})
 }
 
@@ -620,11 +700,14 @@ func (s *Server) handleOpenFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target = filepath.Clean(target)
-	// Restrict to ModsDir or DataDir subpaths for safety (case-insensitive on Windows).
+	// Restrict to ModsDir, DataDir, or WatchDir subpaths for safety (case-insensitive on Windows).
 	modsDir := filepath.Clean(s.mgr.Store().Settings().ModsDir)
 	dataDir := filepath.Clean(s.mgr.Store().DataDir())
-	if !isSubpathOrEqual(target, modsDir) && !isSubpathOrEqual(target, dataDir) {
-		writeErr(w, http.StatusForbidden, "can only open Railroader Mods or Switchyard folders")
+	watchDir := manager.ResolveWatchDir(s.mgr.Store().Settings().WatchDir)
+	allowed := isSubpathOrEqual(target, modsDir) || isSubpathOrEqual(target, dataDir) ||
+		(watchDir != "" && isSubpathOrEqual(target, watchDir))
+	if !allowed {
+		writeErr(w, http.StatusForbidden, "can only open Railroader Mods, Watch, or Switchyard folders")
 		return
 	}
 	if err := os.MkdirAll(target, 0o755); err != nil {

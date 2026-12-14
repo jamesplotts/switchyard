@@ -166,6 +166,7 @@ func main() {
 	linkCtx, stopLink := context.WithCancel(context.Background())
 	defer stopLink()
 	mgr.StartGameLink(linkCtx, openBrowser, desktopNotify)
+	mgr.StartWatchFolder(linkCtx)
 	portFile := writePortFile(store.Settings().ModsDir, ln.Addr().(*net.TCPAddr).Port)
 	defer func() {
 		if portFile != "" {

@@ -160,11 +160,288 @@ func InstallFromZipFile(zipPath string, req InstallRequest, progress ProgressFun
 	return installFromExtractedDir(extractDir, req, report)
 }
 
+// ZipModCandidate describes a viable Railroader 0.6+ mod found inside a zip archive
+// without extracting the archive to disk.
+type ZipModCandidate struct {
+	RelDir     string       `json:"relDir"`     // slash-separated directory inside zip ("" for zip root)
+	FolderName string       `json:"folderName"` // target folder name under Railroader/Mods
+	Info       modinfo.Info `json:"info"`
+	HasDLL     bool         `json:"hasDll"`
+}
+
+// InspectZipMods reads only the Info.json manifests and file listing of a zip archive
+// to determine whether it contains one or more viable Railroader 0.6+ (MoW) mods.
+func InspectZipMods(zipPath string) ([]ZipModCandidate, error) {
+	r, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return nil, fmt.Errorf("invalid zip archive: %w", err)
+	}
+	defer r.Close()
+
+	// Build a set of normalized entry paths (lowercase) to verify DLL presence fast.
+	entrySet := make(map[string]bool, len(r.File))
+	var infoFiles []*zip.File
+	for _, f := range r.File {
+		name := strings.TrimPrefix(strings.ReplaceAll(f.Name, `\`, "/"), "./")
+		if name == "" || strings.HasPrefix(name, "__MACOSX/") {
+			continue
+		}
+		if !f.FileInfo().IsDir() {
+			entrySet[strings.ToLower(name)] = true
+		}
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		parts := strings.Split(name, "/")
+		skip := false
+		for _, p := range parts[:len(parts)-1] {
+			low := strings.ToLower(p)
+			if low == ".git" || low == "__macosx" || low == "node_modules" || low == "obj" {
+				skip = true
+				break
+			}
+		}
+		if skip {
+			continue
+		}
+		if strings.EqualFold(parts[len(parts)-1], "Info.json") {
+			infoFiles = append(infoFiles, f)
+		}
+	}
+
+	if len(infoFiles) == 0 {
+		return nil, fmt.Errorf("no Info.json manifest found inside archive")
+	}
+
+	var candidates []ZipModCandidate
+	var lastReject string
+	for _, f := range infoFiles {
+		rc, err := f.Open()
+		if err != nil {
+			continue
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(rc, 2<<20))
+		rc.Close()
+		if readErr != nil {
+			continue
+		}
+		if reason := rejectLegacyManifest(raw); reason != "" {
+			lastReject = reason
+			continue
+		}
+		info, parseErr := modinfo.ParseBytes(raw)
+		if parseErr != nil {
+			lastReject = "invalid Info.json JSON"
+			continue
+		}
+		if strings.TrimSpace(info.EffectiveID()) == "" && strings.TrimSpace(info.Name) == "" {
+			lastReject = "Info.json missing identifier and name"
+			continue
+		}
+
+		normName := strings.TrimPrefix(strings.ReplaceAll(f.Name, `\`, "/"), "./")
+		relDir := ""
+		if idx := strings.LastIndex(normName, "/"); idx >= 0 {
+			relDir = normName[:idx]
+		}
+
+		// Verify all declared DLL assemblies exist next to Info.json inside the zip.
+		if len(info.Assemblies) > 0 {
+			var missing []string
+			for _, asm := range info.Assemblies {
+				asmNorm := strings.TrimPrefix(strings.ReplaceAll(asm, `\`, "/"), "./")
+				want := asmNorm
+				if relDir != "" {
+					want = relDir + "/" + asmNorm
+				}
+				if !entrySet[strings.ToLower(want)] {
+					missing = append(missing, asm)
+				}
+			}
+			if len(missing) > 0 {
+				lastReject = fmt.Sprintf("missing compiled DLL(s): %s", strings.Join(missing, ", "))
+				continue
+			}
+		}
+
+		// Check if any .dll exists directly in relDir.
+		hasDLL := info.IsDLL()
+		if !hasDLL {
+			prefix := strings.ToLower(relDir)
+			if prefix != "" {
+				prefix += "/"
+			}
+			for ep := range entrySet {
+				if strings.HasPrefix(ep, prefix) {
+					rest := strings.TrimPrefix(ep, prefix)
+					if !strings.Contains(rest, "/") && strings.HasSuffix(rest, ".dll") {
+						hasDLL = true
+						break
+					}
+				}
+			}
+		}
+
+		folderName := chooseZipCandidateFolder(relDir, info, zipPath)
+		candidates = append(candidates, ZipModCandidate{
+			RelDir:     relDir,
+			FolderName: folderName,
+			Info:       info,
+			HasDLL:     hasDLL,
+		})
+	}
+
+	if len(candidates) == 0 {
+		if lastReject != "" {
+			return nil, fmt.Errorf("%s", lastReject)
+		}
+		return nil, fmt.Errorf("no viable Railroader 0.6+ mod found inside archive")
+	}
+
+	// Sort shallowest first and drop nested Info.json candidates that sit inside an already-accepted mod root.
+	sort.Slice(candidates, func(i, j int) bool {
+		di := dirDepth(candidates[i].RelDir)
+		dj := dirDepth(candidates[j].RelDir)
+		if di != dj {
+			return di < dj
+		}
+		return strings.ToLower(candidates[i].RelDir) < strings.ToLower(candidates[j].RelDir)
+	})
+	var top []ZipModCandidate
+	for _, c := range candidates {
+		nested := false
+		for _, parent := range top {
+			if parent.RelDir == "" || strings.HasPrefix(strings.ToLower(c.RelDir), strings.ToLower(parent.RelDir)+"/") {
+				nested = true
+				break
+			}
+		}
+		if !nested {
+			top = append(top, c)
+		}
+	}
+	return top, nil
+}
+
+// InstallZipCandidate extracts zipPath and installs a specific ZipModCandidate into ModsDir.
+func InstallZipCandidate(zipPath string, cand ZipModCandidate, req InstallRequest, progress ProgressFunc) (*InstallResult, error) {
+	report := func(phase string, pct int, msg string) {
+		if progress != nil {
+			progress(phase, pct, msg)
+		}
+	}
+	if strings.TrimSpace(req.ModsDir) == "" {
+		return nil, fmt.Errorf("Railroader Mods directory is not configured")
+	}
+
+	tmpDir, err := os.MkdirTemp("", "switchyard-watch-*")
+	if err != nil {
+		return nil, fmt.Errorf("failed to create temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	extractDir := filepath.Join(tmpDir, "extracted")
+	if err := os.MkdirAll(extractDir, 0o755); err != nil {
+		return nil, err
+	}
+	report("extracting", 35, "Extracting "+filepath.Base(zipPath)+"...")
+	if err := extractZip(zipPath, extractDir); err != nil {
+		return nil, fmt.Errorf("extract failed: %w", err)
+	}
+
+	modRoot := extractDir
+	if cand.RelDir != "" {
+		modRoot = filepath.Join(extractDir, filepath.FromSlash(cand.RelDir))
+	}
+	infoPath := filepath.Join(modRoot, "Info.json")
+	info, err := modinfo.ParseFile(infoPath)
+	if err != nil {
+		// Fallback to case-insensitive match inside modRoot.
+		if entries, rErr := os.ReadDir(modRoot); rErr == nil {
+			for _, e := range entries {
+				if !e.IsDir() && strings.EqualFold(e.Name(), "Info.json") {
+					info, err = modinfo.ParseFile(filepath.Join(modRoot, e.Name()))
+					break
+				}
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("cannot read Info.json from extracted archive: %w", err)
+		}
+	}
+	return installModRoot(extractDir, modRoot, info, req, report)
+}
+
+func rejectLegacyManifest(raw []byte) string {
+	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
+		raw = raw[3:]
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return "invalid Info.json JSON"
+	}
+	hasKey := func(k string) bool {
+		for fk := range fields {
+			if strings.EqualFold(fk, k) {
+				return true
+			}
+		}
+		return false
+	}
+	// Legacy UnityModManager / pre-0.6 Railloader manifests use EntryMethod / ManagerVersion / AssemblyName
+	// and do not have a Railroader 0.6 MoW "identifier" field.
+	if !hasKey("identifier") && (hasKey("EntryMethod") || hasKey("ManagerVersion") || hasKey("AssemblyName")) {
+		return "legacy pre-0.6 UnityModManager/Railloader mod (not Railroader 0.6+ MoW)"
+	}
+	return ""
+}
+
+func dirDepth(relDir string) int {
+	if relDir == "" {
+		return 0
+	}
+	return len(strings.Split(relDir, "/"))
+}
+
+func chooseZipCandidateFolder(relDir string, info modinfo.Info, zipPath string) string {
+	if relDir != "" {
+		base := relDir
+		if idx := strings.LastIndex(relDir, "/"); idx >= 0 {
+			base = relDir[idx+1:]
+		}
+		if !strings.EqualFold(base, "Mods") &&
+			!strings.EqualFold(base, "ModDev") &&
+			!githubZipRootRe.MatchString(base) {
+			if clean := sanitizeFolderName(base); clean != "" {
+				return clean
+			}
+		}
+	}
+	if name := sanitizeFolderName(info.Name); name != "" {
+		return name
+	}
+	if id := info.EffectiveID(); id != "" {
+		parts := strings.Split(id, "/")
+		if clean := sanitizeFolderName(parts[len(parts)-1]); clean != "" {
+			return clean
+		}
+	}
+	base := strings.TrimSuffix(filepath.Base(zipPath), filepath.Ext(zipPath))
+	if clean := sanitizeFolderName(base); clean != "" {
+		return clean
+	}
+	return "RailroaderMod"
+}
+
 func installFromExtractedDir(extractDir string, req InstallRequest, report ProgressFunc) (*InstallResult, error) {
 	modRoot, info, err := locateModRoot(extractDir)
 	if err != nil {
 		return nil, err
 	}
+	return installModRoot(extractDir, modRoot, info, req, report)
+}
+
+func installModRoot(extractDir, modRoot string, info modinfo.Info, req InstallRequest, report ProgressFunc) (*InstallResult, error) {
 
 	// Verify DLL assemblies actually exist next to Info.json (catches source-only zips of C# DLL mods).
 	if len(info.Assemblies) > 0 {
@@ -510,7 +787,7 @@ func extractZip(zipPath, destDir string) error {
 
 	cleanDest := filepath.Clean(destDir)
 	var totalBytes int64
-	const maxTotalBytes int64 = 2 << 30 // 2 GB safety cap
+	const maxTotalBytes int64 = 8 << 30 // 8 GB safety cap (covers large asset packs)
 
 	for _, f := range r.File {
 		name := strings.ReplaceAll(f.Name, `\`, "/")

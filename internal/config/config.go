@@ -10,12 +10,15 @@ import (
 
 // Settings holds user-configurable Switchyard settings.
 type Settings struct {
-	ModsDir          string `json:"modsDir"`
-	GitHubToken      string `json:"githubToken,omitempty"`
-	GitLabToken      string `json:"gitlabToken,omitempty"`
-	GiteaToken       string `json:"giteaToken,omitempty"`
-	CheckOnStartup   bool   `json:"checkOnStartup"`
-	MaxBackupsPerMod int    `json:"maxBackupsPerMod"`
+	ModsDir                 string `json:"modsDir"`
+	WatchDir                string `json:"watchDir,omitempty"`
+	WatchAutoInstall        bool   `json:"watchAutoInstall,omitempty"`
+	WatchDeleteAfterInstall bool   `json:"watchDeleteAfterInstall,omitempty"`
+	GitHubToken             string `json:"githubToken,omitempty"`
+	GitLabToken             string `json:"gitlabToken,omitempty"`
+	GiteaToken              string `json:"giteaToken,omitempty"`
+	CheckOnStartup          bool   `json:"checkOnStartup"`
+	MaxBackupsPerMod        int    `json:"maxBackupsPerMod"`
 }
 
 // ModSource represents a registered Git repository mod source and its local install state.

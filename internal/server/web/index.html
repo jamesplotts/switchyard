@@ -102,6 +102,7 @@
         </header>
 
         <div id="site-news" class="site-news hidden"></div>
+        <div id="watch-pending" class="watch-pending hidden"></div>
         <div id="link-promo" class="link-card hidden"></div>
 
         <!-- Stats Strip -->
@@ -341,6 +342,32 @@
             <div class="field mt-12">
               <label>Switchyard Data &amp; Staging Directory</label>
               <div class="mono muted small" id="set-data-dir">—</div>
+            </div>
+          </div>
+
+          <div class="panel" style="grid-column: 1 / -1;">
+            <h2>Mod Download Watch Folder</h2>
+            <p class="hint mb-12">Watch a folder for newly downloaded Railroader 0.6+ mod <code>.zip</code> files. Existing archives already in the folder are ignored until you click <strong>Scan Existing Zips</strong>; new zips are inspected via <code>Info.json</code> before anything is installed.</p>
+            <div class="field">
+              <label for="set-watch-dir">Watch Folder Path (leave blank to disable)</label>
+              <input type="text" id="set-watch-dir" placeholder="e.g. ~/Downloads/RailroaderMods or C:\Users\You\Downloads\RailroaderMods" />
+            </div>
+            <div class="field-row">
+              <label class="checkbox-label">
+                <input type="checkbox" id="set-watch-auto" />
+                <span>Automatically install new viable mod zips when they appear</span>
+              </label>
+            </div>
+            <div class="field-row mt-8">
+              <label class="checkbox-label">
+                <input type="checkbox" id="set-watch-delete" />
+                <span>Delete the downloaded <code>.zip</code> file after a successful install</span>
+              </label>
+            </div>
+            <div id="watch-status-line" class="small muted mono mt-12 mb-12">Watch folder not configured.</div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-watch-scan">↻ Scan Existing Zips</button>
+              <button type="button" class="btn btn-subtle btn-sm" id="btn-open-watch-dir">📂 Open Watch Folder</button>
             </div>
           </div>
 

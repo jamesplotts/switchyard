@@ -117,6 +117,16 @@ func (m *Manager) GameHeartbeat() {
 	m.game.mu.Unlock()
 }
 
+// IsGameRunning reports whether Switchyard Link sent a recent heartbeat and has not signaled exit.
+func (m *Manager) IsGameRunning() bool {
+	m.game.mu.Lock()
+	defer m.game.mu.Unlock()
+	if m.game.exitRequested || m.game.lastBeat.IsZero() {
+		return false
+	}
+	return time.Since(m.game.lastBeat) < gameHeartbeatTimeout
+}
+
 // OpenUI opens a Switchyard web UI URL in the user's default browser.
 func (m *Manager) OpenUI(targetURL string) error {
 	m.game.mu.Lock()
