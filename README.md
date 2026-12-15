@@ -59,6 +59,7 @@ While running, Switchyard writes its port to `Documents/Railroader/switchyard.js
 | `POST /api/game/queue-new` | `{"slug": "...", "queue": true, "relaunch": false}` adds a new railroadermods.com mod and queues it to install (`queue: false` takes it off) |
 | `POST /api/game/queue-watch` | `{"fileName": "...", "all": false, "queue": true, "relaunch": false}` queues (or unqueues) pending watch-folder mod zip(s) to install when Railroader closes |
 | `POST /api/game/open-mod` | `{"slug": "..."}` opens Switchyard's Discover tab in your browser showing a brief description and link to that mod (empty slug shows all new mods) |
+| `POST /api/game/open-ui` | `{"view": "settings"}` opens Switchyard in your browser to the given tab (`mods`, `discover`, `detected`, `link`, `logs`, `settings`) |
 | `POST /api/site/dismiss` | Clears the new-mods list |
 | `POST /api/game/heartbeat` | Sent every 10 s while the game runs |
 | `POST /api/game/exit` | Sent when the game quits; the queue installs a few seconds later |

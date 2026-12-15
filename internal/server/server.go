@@ -155,6 +155,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/game/queue-new", s.handleGameQueueNew)
 	s.mux.HandleFunc("POST /api/game/queue-watch", s.handleGameQueueWatch)
 	s.mux.HandleFunc("POST /api/game/open-mod", s.handleGameOpenMod)
+	s.mux.HandleFunc("POST /api/game/open-ui", s.handleGameOpenUI)
 
 	// Embedded static UI.
 	staticFS, _ := fs.Sub(web.Assets, ".")
@@ -932,6 +933,30 @@ func (s *Server) handleGameOpenMod(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"url": target})
 }
 
+func (s *Server) handleGameOpenUI(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		View string `json:"view"`
+	}
+	_ = decodeJSON(r, &req)
+	view := strings.ToLower(strings.TrimSpace(req.View))
+	switch view {
+	case "", "mods", "discover", "detected", "link", "logs", "settings":
+	default:
+		writeErr(w, http.StatusBadRequest, "invalid view")
+		return
+	}
+	s.mgr.GameHeartbeat()
+	target := "http://" + r.Host + "/"
+	if view != "" {
+		target += "?view=" + url.QueryEscape(view)
+	}
+	if err := s.mgr.OpenUI(target); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"url": target})
+}
+
 func (s *Server) handleSiteDismiss(w http.ResponseWriter, r *http.Request) {
 	if err := s.mgr.DismissSiteNews(); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -1016,6 +1041,7 @@ func (s *Server) gameStatusPayload() map[string]any {
 		"lastResultAt":      st.LastResultAt,
 		"site":              s.mgr.SiteNews(),
 		"watch":             s.mgr.WatchStatus(),
+		"selfUpdate":        s.mgr.SelfUpdateStatus(s.version),
 	}
 }
 
