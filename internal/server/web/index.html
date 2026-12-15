@@ -64,6 +64,7 @@
           <span class="muted" id="sidebar-rate">GitHub API: —</span>
           <span class="muted mono" id="sidebar-version">v0.1.0</span>
         </div>
+        <button class="btn-link-update hidden mt-8" id="sidebar-update-link" title="A newer Switchyard version is available"></button>
         <button class="btn-link-muted mt-8" id="btn-quit-app" title="Stop Switchyard server">Quit Switchyard</button>
       </div>
     </aside>
@@ -86,6 +87,8 @@
 
     <!-- Main Workspace -->
     <main class="main">
+      <div id="self-update-banner" class="self-update-banner hidden"></div>
+
       <!-- MODS VIEW -->
       <section class="view active" id="view-mods">
         <header class="view-header">
@@ -368,6 +371,15 @@
             <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
               <button type="button" class="btn btn-secondary btn-sm" id="btn-watch-scan">↻ Scan Existing Zips</button>
               <button type="button" class="btn btn-subtle btn-sm" id="btn-open-watch-dir">📂 Open Watch Folder</button>
+            </div>
+          </div>
+
+          <div class="panel" style="grid-column: 1 / -1;">
+            <h2>Switchyard Updates</h2>
+            <p class="hint mb-12">Check GitHub for newer versions of Switchyard and download &amp; restart in one click.</p>
+            <div id="self-update-settings-status" class="small muted mono mb-12">Current version: —</div>
+            <div id="self-update-settings-actions" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-check-self-update">↻ Check for Switchyard Update</button>
             </div>
           </div>
 

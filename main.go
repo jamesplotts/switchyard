@@ -25,6 +25,8 @@ import (
 var version = "0.6.1"
 
 func main() {
+	manager.CleanupOldSelfUpdate()
+
 	portFlag := flag.Int("port", 17420, "Localhost HTTP port (0 = auto)")
 	noBrowser := flag.Bool("no-browser", false, "Do not automatically open the UI in your browser")
 	modsDirFlag := flag.String("mods-dir", "", "Override Railroader Mods directory path")
@@ -135,24 +137,41 @@ func main() {
 			fmt.Printf("Switchyard is already running at %s\n", existingURL)
 			return
 		}
-		ln, err = net.Listen("tcp", "127.0.0.1:0")
+		// Briefly retry in case a previous instance is still finishing a self-update shutdown.
+		for i := 0; i < 12 && err != nil; i++ {
+			time.Sleep(150 * time.Millisecond)
+			ln, err = net.Listen("tcp", addr)
+		}
+		if err != nil {
+			ln, err = net.Listen("tcp", "127.0.0.1:0")
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "switchyard: failed to bind local HTTP server: %v\n", err)
 		os.Exit(1)
 	}
 
+	actualPort := ln.Addr().(*net.TCPAddr).Port
 	url := "http://" + ln.Addr().String()
 	quitCh := make(chan struct{}, 1)
+	restartCh := make(chan struct{}, 1)
 	triggerQuit := func() {
 		select {
 		case quitCh <- struct{}{}:
 		default:
 		}
 	}
+	triggerRestart := func() {
+		select {
+		case restartCh <- struct{}{}:
+		default:
+		}
+	}
 
+	handler := server.New(mgr, version, triggerQuit)
+	handler.SetOnRestart(triggerRestart)
 	srv := &http.Server{
-		Handler:           server.New(mgr, version, triggerQuit),
+		Handler:           handler,
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
@@ -167,7 +186,8 @@ func main() {
 	defer stopLink()
 	mgr.StartGameLink(linkCtx, openBrowser, desktopNotify)
 	mgr.StartWatchFolder(linkCtx)
-	portFile := writePortFile(store.Settings().ModsDir, ln.Addr().(*net.TCPAddr).Port)
+	mgr.StartSelfUpdateCheck(linkCtx, version)
+	portFile := writePortFile(store.Settings().ModsDir, actualPort)
 	defer func() {
 		if portFile != "" {
 			_ = os.Remove(portFile)
@@ -185,14 +205,44 @@ func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 
+	shouldRestart := false
 	select {
 	case <-sigCh:
 	case <-quitCh:
+	case <-restartCh:
+		shouldRestart = true
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(ctx)
+
+	if shouldRestart {
+		if err := relaunchSelf(actualPort, *modsDirFlag, *dataDirFlag); err != nil {
+			fmt.Fprintf(os.Stderr, "switchyard: updated binary installed, but automatic restart failed: %v\n", err)
+		}
+	}
+}
+
+func relaunchSelf(port int, modsDir, dataDir string) error {
+	exePath, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = resolved
+	}
+	args := []string{"--no-browser", fmt.Sprintf("--port=%d", port)}
+	if strings.TrimSpace(modsDir) != "" {
+		args = append(args, "--mods-dir", modsDir)
+	}
+	if strings.TrimSpace(dataDir) != "" {
+		args = append(args, "--data-dir", dataDir)
+	}
+	cmd := exec.Command(exePath, args...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Start()
 }
 
 func printModTable(views []manager.ModView) {

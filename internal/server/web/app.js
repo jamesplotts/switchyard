@@ -10,6 +10,7 @@
     detected: [],
     logs: [],
     watch: null,
+    selfUpdate: null,
     filter: 'all',
     sort: 'action',
     search: '',
@@ -147,9 +148,11 @@
       state.logs = data.logs || [];
       state.site = data.site || null;
       state.watch = data.watch || null;
+      state.selfUpdate = data.selfUpdate || null;
       renderAll();
       renderSiteNews();
       renderWatchPending();
+      renderSelfUpdate();
       applyInitialRoute();
       connectSSE();
       loadDetected();
@@ -196,6 +199,7 @@
       if (data.system) state.system = data.system;
       if (data.site) { state.site = data.site; renderSiteNews(); }
       if (data.watch) { state.watch = data.watch; renderWatchPending(); renderWatchStatus(); }
+      if (data.selfUpdate) { state.selfUpdate = data.selfUpdate; renderSelfUpdate(); }
       renderSidebar();
       renderStats();
       renderModTable();
@@ -557,6 +561,7 @@
     $('#set-max-backups').value = s.maxBackupsPerMod || 5;
     $('#set-data-dir').textContent = state.system?.dataDir || '—';
     renderWatchStatus();
+    renderSelfUpdate();
 
     $('#status-gh-token').innerHTML = s.hasGitHubToken ? '<span class="text-green">● Saved</span>' : '<span class="muted">Not set</span>';
     $('#status-gl-token').innerHTML = s.hasGitLabToken ? '<span class="text-green">● Saved</span>' : '<span class="muted">Not set</span>';
@@ -1044,6 +1049,170 @@
     }
   });
 
+  // --- Switchyard Self-Update ---
+  function renderSelfUpdate() {
+    const su = state.selfUpdate;
+    const banner = $('#self-update-banner');
+    const sideBtn = $('#sidebar-update-link');
+    const setStatus = $('#self-update-settings-status');
+    const setActions = $('#self-update-settings-actions');
+
+    const curVer = (su && su.currentVersion) || state.version || 'dev';
+    const curLabel = curVer.startsWith('v') ? curVer : 'v' + curVer;
+
+    if (setStatus) {
+      if (!su || !su.checkedAt) {
+        setStatus.innerHTML = `Current version: <strong>${esc(curLabel)}</strong> · Checking GitHub...`;
+      } else if (su.updateAvailable) {
+        const sizeStr = su.assetSize ? ` (${formatBytes(su.assetSize)})` : '';
+        setStatus.innerHTML =
+          `Current version: <strong>${esc(curLabel)}</strong> · ` +
+          `<span class="text-green">Update available: <strong>${esc(su.latestVersion)}</strong>${esc(sizeStr)}</span>`;
+      } else if (su.error) {
+        setStatus.innerHTML =
+          `Current version: <strong>${esc(curLabel)}</strong> · <span class="text-amber">Check failed: ${esc(su.error)}</span>`;
+      } else {
+        setStatus.innerHTML =
+          `Current version: <strong>${esc(curLabel)}</strong> · <span class="text-green">✓ Up to date</span>`;
+      }
+    }
+
+    if (setActions) {
+      const checkBtn = `<button type="button" class="btn btn-secondary btn-sm" id="btn-check-self-update">↻ Check for Switchyard Update</button>`;
+      let extra = '';
+      if (su && su.updateAvailable) {
+        if (su.canSelfUpdate) {
+          extra += `<button type="button" class="btn btn-accent btn-sm" data-self-update-apply>⬆ Update &amp; Restart (${esc(su.latestVersion)})</button>`;
+        }
+        if (su.releaseUrl) {
+          extra += `<a class="btn btn-subtle btn-sm" href="${esc(su.releaseUrl)}" target="_blank" rel="noopener">Release Notes ↗</a>`;
+        }
+      }
+      setActions.innerHTML = checkBtn + extra;
+    }
+
+    if (sideBtn) {
+      if (su && su.updateAvailable) {
+        sideBtn.textContent = `⬆ Update to ${su.latestVersion}`;
+        sideBtn.classList.remove('hidden');
+      } else {
+        sideBtn.classList.add('hidden');
+      }
+    }
+
+    if (!banner) return;
+    if (!su || !su.updateAvailable) {
+      banner.classList.add('hidden');
+      banner.innerHTML = '';
+      return;
+    }
+    let dismissedVer = '';
+    try { dismissedVer = sessionStorage.getItem('switchyard.dismissedSelfUpdate') || ''; } catch (_) {}
+    if (dismissedVer && dismissedVer === su.latestVersion) {
+      banner.classList.add('hidden');
+      banner.innerHTML = '';
+      return;
+    }
+    const sizeStr = su.assetSize ? ` · ${formatBytes(su.assetSize)}` : '';
+    const applyBtn = su.canSelfUpdate
+      ? `<button type="button" class="btn btn-accent btn-sm" data-self-update-apply>⬆ Update &amp; Restart</button>`
+      : '';
+    const notesLink = su.releaseUrl
+      ? `<a class="btn btn-subtle btn-sm" href="${esc(su.releaseUrl)}" target="_blank" rel="noopener">Release Notes ↗</a>`
+      : '';
+    banner.innerHTML =
+      `<div class="self-update-main">` +
+        `<strong>Switchyard ${esc(su.latestVersion)} is available</strong> ` +
+        `<span class="site-news-tag">(you have ${esc(curLabel)}${esc(sizeStr)})</span>` +
+      `</div>` +
+      `<div class="self-update-actions">` +
+        applyBtn +
+        notesLink +
+        `<button type="button" class="btn btn-subtle btn-sm" data-self-update-dismiss="${esc(su.latestVersion)}">Dismiss</button>` +
+      `</div>`;
+    banner.classList.remove('hidden');
+  }
+
+  async function waitForRestartAndReload(expectedVersion) {
+    const start = Date.now();
+    await new Promise((r) => setTimeout(r, 900));
+    while (Date.now() - start < 30000) {
+      try {
+        const res = await fetch('/api/bootstrap', { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          if (!expectedVersion || data.version !== state.version || Date.now() - start > 3000) {
+            window.location.reload();
+            return;
+          }
+        }
+      } catch (_) {
+        // Server is restarting; keep polling.
+      }
+      await new Promise((r) => setTimeout(r, 600));
+    }
+    toast('Switchyard finished updating — please reload this page.', 'info');
+  }
+
+  document.addEventListener('click', async (e) => {
+    if (e.target.closest('#sidebar-update-link')) {
+      try { sessionStorage.removeItem('switchyard.dismissedSelfUpdate'); } catch (_) {}
+      renderSelfUpdate();
+      switchView('settings');
+      return;
+    }
+
+    const disSelf = e.target.closest('[data-self-update-dismiss]');
+    if (disSelf) {
+      try { sessionStorage.setItem('switchyard.dismissedSelfUpdate', disSelf.dataset.selfUpdateDismiss || ''); } catch (_) {}
+      renderSelfUpdate();
+      return;
+    }
+
+    const chkSelf = e.target.closest('#btn-check-self-update');
+    if (chkSelf) {
+      const orig = chkSelf.textContent;
+      chkSelf.disabled = true;
+      chkSelf.textContent = 'Checking...';
+      try {
+        state.selfUpdate = await api('/api/self-update/check', { method: 'POST', body: '{}' });
+        try { sessionStorage.removeItem('switchyard.dismissedSelfUpdate'); } catch (_) {}
+        renderSelfUpdate();
+        if (state.selfUpdate.updateAvailable) {
+          toast(`Switchyard ${state.selfUpdate.latestVersion} is available!`, 'success');
+        } else if (state.selfUpdate.error) {
+          toast('Update check failed: ' + state.selfUpdate.error, 'error');
+        } else {
+          toast('Switchyard is up to date.', 'success');
+        }
+      } catch (err) {
+        toast('Update check failed: ' + err.message, 'error');
+        chkSelf.disabled = false;
+        chkSelf.textContent = orig;
+      }
+      return;
+    }
+
+    const applySelf = e.target.closest('[data-self-update-apply]');
+    if (applySelf) {
+      const targetVer = (state.selfUpdate && state.selfUpdate.latestVersion) || 'the latest version';
+      if (!confirm(`Download and install Switchyard ${targetVer} and restart Switchyard now?`)) return;
+      const btns = $$('[data-self-update-apply]');
+      btns.forEach((b) => { b.disabled = true; b.textContent = 'Downloading & updating...'; });
+      try {
+        const res = await api('/api/self-update/apply', { method: 'POST', body: '{}' });
+        btns.forEach((b) => { b.textContent = 'Restarting Switchyard...'; });
+        toast(`Updated Switchyard to ${res.version || targetVer} — restarting...`, 'success');
+        if (res.restarting) {
+          waitForRestartAndReload(res.version || '');
+        }
+      } catch (err) {
+        toast('Self-update failed: ' + err.message, 'error');
+        renderSelfUpdate();
+      }
+    }
+  });
+
   // --- Mod Download Watch Folder ---
   function renderWatchStatus() {
     const line = $('#watch-status-line');
@@ -1200,6 +1369,8 @@
       state.mods = data.mods || [];
       if (data.system) state.system = data.system;
       if (data.site) state.site = data.site;
+      if (data.watch) { state.watch = data.watch; renderWatchPending(); renderWatchStatus(); }
+      if (data.selfUpdate) { state.selfUpdate = data.selfUpdate; renderSelfUpdate(); }
       renderSidebar();
       renderStats();
       renderModTable();

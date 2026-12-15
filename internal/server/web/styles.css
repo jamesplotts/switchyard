@@ -168,6 +168,17 @@ code {
   cursor: pointer;
 }
 .btn-link-muted:hover { color: var(--red); }
+.btn-link-update {
+  background: none;
+  border: none;
+  color: var(--green);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+}
+.btn-link-update:hover { text-decoration: underline; }
 
 /* Main */
 .main {
@@ -892,6 +903,22 @@ code {
 }
 
 /* New mods on railroadermods.com */
+.self-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 0 16px;
+  padding: 12px 16px;
+  border: 1px solid rgba(76, 175, 118, 0.55);
+  border-left: 3px solid var(--green);
+  border-radius: 10px;
+  background: rgba(76, 175, 118, 0.1);
+}
+.self-update-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.self-update-actions a.btn { text-decoration: none; }
+
 .site-news {
   margin: 0 0 16px;
   padding: 12px 16px;

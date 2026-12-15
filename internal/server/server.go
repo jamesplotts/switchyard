@@ -24,10 +24,11 @@ import (
 
 // Server serves the embedded Switchyard UI and JSON/SSE API.
 type Server struct {
-	mgr      *manager.Manager
-	version  string
-	onQuit   func()
-	mux      *http.ServeMux
+	mgr       *manager.Manager
+	version   string
+	onQuit    func()
+	onRestart func()
+	mux       *http.ServeMux
 }
 
 // New constructs a configured HTTP handler for Switchyard.
@@ -40,6 +41,11 @@ func New(mgr *manager.Manager, version string, onQuit func()) *Server {
 	}
 	s.routes()
 	return s
+}
+
+// SetOnRestart registers a callback invoked after a self-update replaces the binary on disk.
+func (s *Server) SetOnRestart(fn func()) {
+	s.onRestart = fn
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -134,6 +140,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/open-folder", s.handleOpenFolder)
 	s.mux.HandleFunc("GET /api/events", s.handleEvents)
 	s.mux.HandleFunc("POST /api/shutdown", s.handleShutdown)
+	s.mux.HandleFunc("GET /api/self-update", s.handleSelfUpdateStatus)
+	s.mux.HandleFunc("POST /api/self-update/check", s.handleSelfUpdateCheck)
+	s.mux.HandleFunc("POST /api/self-update/apply", s.handleSelfUpdateApply)
 
 	// In-game Switchyard Link mod
 	s.mux.HandleFunc("GET /api/game/status", s.handleGameStatus)
@@ -189,15 +198,17 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"logs":       s.mgr.Logs(),
 		"site":       s.mgr.SiteNews(),
 		"watch":      s.mgr.WatchStatus(),
+		"selfUpdate": s.mgr.SelfUpdateStatus(s.version),
 	})
 }
 
 func (s *Server) handleListMods(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"mods":   s.mgr.ListModViews(),
-		"system": s.mgr.SystemInfo(),
-		"site":   s.mgr.SiteNews(),
-		"watch":  s.mgr.WatchStatus(),
+		"mods":       s.mgr.ListModViews(),
+		"system":     s.mgr.SystemInfo(),
+		"site":       s.mgr.SiteNews(),
+		"watch":      s.mgr.WatchStatus(),
+		"selfUpdate": s.mgr.SelfUpdateStatus(s.version),
 	})
 }
 
@@ -276,10 +287,13 @@ func (s *Server) handleCheckAll(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
 	views := s.mgr.CheckAll(ctx)
+	selfUpd := s.mgr.CheckSelfUpdate(ctx, s.version)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"mods":   views,
-		"system": s.mgr.SystemInfo(),
-		"site":   s.mgr.SiteNews(),
+		"mods":       views,
+		"system":     s.mgr.SystemInfo(),
+		"site":       s.mgr.SiteNews(),
+		"watch":      s.mgr.WatchStatus(),
+		"selfUpdate": selfUpd,
 	})
 }
 
@@ -768,6 +782,42 @@ func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 		go func() {
 			time.Sleep(150 * time.Millisecond)
 			s.onQuit()
+		}()
+	}
+}
+
+func (s *Server) handleSelfUpdateStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.mgr.SelfUpdateStatus(s.version))
+}
+
+func (s *Server) handleSelfUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, s.mgr.CheckSelfUpdate(ctx, s.version))
+}
+
+func (s *Server) handleSelfUpdateApply(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Minute)
+	defer cancel()
+	st, err := s.mgr.ApplySelfUpdate(ctx, s.version)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	restarting := s.onRestart != nil
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"restarting": restarting,
+		"version":    st.LatestVersion,
+		"selfUpdate": st,
+	})
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	if s.onRestart != nil {
+		go func() {
+			time.Sleep(200 * time.Millisecond)
+			s.onRestart()
 		}()
 	}
 }
