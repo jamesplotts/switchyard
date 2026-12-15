@@ -43,6 +43,7 @@ type GameUpdate struct {
 type GameStatus struct {
 	Updates      []GameUpdate `json:"updates"`
 	Queued       []string     `json:"queued"`
+	QueuedWatch  []string     `json:"queuedWatch"`
 	Relaunch     bool         `json:"relaunch"`
 	LastResult   string       `json:"lastResult,omitempty"`
 	LastResultAt string       `json:"lastResultAt,omitempty"`
@@ -88,7 +89,8 @@ func (m *Manager) StartGameLink(ctx context.Context, openURL func(string) error,
 // gameClosedWithQueue reports whether there is a queue and the game is gone.
 func (m *Manager) gameClosedWithQueue() bool {
 	queued, _ := m.store.PendingUpdates()
-	if len(queued) == 0 {
+	queuedWatch := m.store.PendingWatchZips()
+	if len(queued) == 0 && len(queuedWatch) == 0 {
 		return false
 	}
 	g := &m.game
@@ -141,30 +143,38 @@ func (m *Manager) OpenUI(targetURL string) error {
 // GameExiting records that the game is quitting now. relaunch, when given,
 // replaces the earlier choice of whether to start the game again afterwards.
 func (m *Manager) GameExiting(relaunch *bool) {
+	q, _ := m.store.PendingUpdates()
+	qw := m.store.PendingWatchZips()
 	if relaunch != nil {
-		if q, _ := m.store.PendingUpdates(); len(q) > 0 {
+		if len(q) > 0 {
 			_ = m.store.SetPendingUpdates(q, *relaunch)
+		} else if len(qw) > 0 {
+			_ = m.store.SetPendingWatchZips(qw, *relaunch)
 		}
 	}
 	m.game.mu.Lock()
 	m.game.lastBeat = time.Now()
 	m.game.exitRequested = true
 	m.game.mu.Unlock()
-	if q, _ := m.store.PendingUpdates(); len(q) > 0 {
-		m.logEvent("info", "", fmt.Sprintf("Railroader is closing; installing %d queued update(s) in a moment.", len(q)))
+	if total := len(q) + len(qw); total > 0 {
+		m.logEvent("info", "", fmt.Sprintf("Railroader is closing; installing %d queued mod(s) in a moment.", total))
 	}
 }
 
 // GameStatus lists available updates (from the last check) and the queue.
 func (m *Manager) GameStatus() GameStatus {
 	queued, relaunch := m.store.PendingUpdates()
+	queuedWatch := m.store.PendingWatchZips()
 	isQueued := make(map[string]bool, len(queued))
 	for _, id := range queued {
 		isQueued[id] = true
 	}
-	st := GameStatus{Queued: queued, Relaunch: relaunch, Updates: []GameUpdate{}}
+	st := GameStatus{Queued: queued, QueuedWatch: queuedWatch, Relaunch: relaunch, Updates: []GameUpdate{}}
 	if st.Queued == nil {
 		st.Queued = []string{}
+	}
+	if st.QueuedWatch == nil {
+		st.QueuedWatch = []string{}
 	}
 	for _, v := range m.ListModViews() {
 		if !v.HasUpdate {
@@ -240,7 +250,9 @@ func (m *Manager) applyQueuedUpdates(ctx context.Context) {
 	}()
 
 	queued, relaunch := m.store.PendingUpdates()
-	m.logEvent("info", "", fmt.Sprintf("Railroader has closed; installing %d queued update(s).", len(queued)))
+	queuedWatch := m.store.PendingWatchZips()
+	totalQueued := len(queued) + len(queuedWatch)
+	m.logEvent("info", "", fmt.Sprintf("Railroader has closed; installing %d queued mod(s).", totalQueued))
 
 	var done, failed []string
 	for _, id := range queued {
@@ -265,7 +277,31 @@ func (m *Manager) applyQueuedUpdates(ctx context.Context) {
 			done = append(done, name)
 		}
 	}
+	for _, fileName := range queuedWatch {
+		var views []*ModView
+		var err error
+		for attempt := 0; attempt < updateRetries; attempt++ {
+			if views, err = m.InstallWatchedZip(ctx, fileName); err == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(updateRetryDelay):
+			}
+		}
+		if err != nil {
+			failed = append(failed, fmt.Sprintf("%s (%v)", fileName, err))
+		} else if len(views) > 0 {
+			for _, v := range views {
+				done = append(done, v.DisplayName)
+			}
+		} else {
+			done = append(done, fileName)
+		}
+	}
 	_ = m.store.SetPendingUpdates(nil, false)
+	_ = m.store.SetPendingWatchZips(nil, false)
 
 	result := fmt.Sprintf("Installed %d mod(s) after Railroader closed", len(done))
 	if len(failed) > 0 {

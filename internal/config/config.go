@@ -73,8 +73,9 @@ type State struct {
 	Mods     []ModSource `json:"mods"`
 
 	// Updates the in-game Switchyard Link mod asked for; installed once Railroader closes.
-	PendingUpdates []string `json:"pendingUpdates,omitempty"`
-	RelaunchAfter  bool     `json:"relaunchAfterUpdates,omitempty"`
+	PendingUpdates   []string `json:"pendingUpdates,omitempty"`
+	PendingWatchZips []string `json:"pendingWatchZips,omitempty"`
+	RelaunchAfter    bool     `json:"relaunchAfterUpdates,omitempty"`
 
 	// railroadermods.com: the mods seen there at the last check, and the new ones
 	// not yet dismissed. SiteCheckedAt is empty until the first check.
@@ -206,6 +207,7 @@ func (s *Store) Snapshot() State {
 		cp.Mods[i] = m
 	}
 	cp.PendingUpdates = append([]string(nil), s.state.PendingUpdates...)
+	cp.PendingWatchZips = append([]string(nil), s.state.PendingWatchZips...)
 	return cp
 }
 
@@ -314,7 +316,23 @@ func (s *Store) SetPendingUpdates(ids []string, relaunch bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.state.PendingUpdates = append([]string(nil), ids...)
-	s.state.RelaunchAfter = relaunch && len(ids) > 0
+	s.state.RelaunchAfter = relaunch && (len(ids) > 0 || len(s.state.PendingWatchZips) > 0)
+	return s.saveLocked()
+}
+
+// PendingWatchZips returns the watch-folder zip filenames queued to install when the game closes.
+func (s *Store) PendingWatchZips() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]string(nil), s.state.PendingWatchZips...)
+}
+
+// SetPendingWatchZips replaces the queued watch-folder zip list and persists it.
+func (s *Store) SetPendingWatchZips(names []string, relaunch bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.PendingWatchZips = append([]string(nil), names...)
+	s.state.RelaunchAfter = relaunch && (len(names) > 0 || len(s.state.PendingUpdates) > 0)
 	return s.saveLocked()
 }
 

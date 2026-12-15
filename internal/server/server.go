@@ -144,6 +144,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/site/dismiss", s.handleSiteDismiss)
 	s.mux.HandleFunc("GET /api/site/mod/{slug}", s.handleSiteMod)
 	s.mux.HandleFunc("POST /api/game/queue-new", s.handleGameQueueNew)
+	s.mux.HandleFunc("POST /api/game/queue-watch", s.handleGameQueueWatch)
 	s.mux.HandleFunc("POST /api/game/open-mod", s.handleGameOpenMod)
 
 	// Embedded static UI.
@@ -919,9 +920,28 @@ func (s *Server) handleGameQueue(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.gameStatusPayload())
 }
 
+func (s *Server) handleGameQueueWatch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		FileName string `json:"fileName"`
+		All      bool   `json:"all"`
+		Queue    bool   `json:"queue"`
+		Relaunch bool   `json:"relaunch"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.mgr.GameHeartbeat()
+	if err := s.mgr.QueueWatchZip(req.FileName, req.All, req.Queue, req.Relaunch); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.gameStatusPayload())
+}
+
 func (s *Server) handleGameHeartbeat(w http.ResponseWriter, r *http.Request) {
 	s.mgr.GameHeartbeat()
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, s.gameStatusPayload())
 }
 
 func (s *Server) handleGameExit(w http.ResponseWriter, r *http.Request) {
@@ -940,10 +960,12 @@ func (s *Server) gameStatusPayload() map[string]any {
 		"tracked":           s.countCheckable(),
 		"updates":           st.Updates,
 		"queued":            st.Queued,
+		"queuedWatch":       st.QueuedWatch,
 		"relaunch":          st.Relaunch,
 		"lastResult":        st.LastResult,
 		"lastResultAt":      st.LastResultAt,
 		"site":              s.mgr.SiteNews(),
+		"watch":             s.mgr.WatchStatus(),
 	}
 }
 

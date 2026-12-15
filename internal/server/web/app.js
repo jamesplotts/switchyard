@@ -1088,10 +1088,11 @@
         return `<strong>${esc(m.name)}</strong>${ver} ${tag}`;
       }).join(' · ');
       const sizeStr = formatBytes(z.sizeBytes);
+      const queuedHtml = z.queued ? `<span class="tag tag-ok">Installs when the game closes</span>` : '';
       const noteHtml = z.note ? `<div class="watch-pending-note">⚠ ${esc(z.note)}</div>` : '';
       return `<li class="watch-pending-item">` +
         `<div class="watch-pending-info">` +
-          `<div>${modLabels || `<strong>${esc(z.fileName)}</strong>`}</div>` +
+          `<div>${modLabels || `<strong>${esc(z.fileName)}</strong>`} ${queuedHtml}</div>` +
           `<div class="small muted mono">${esc(z.fileName)}${sizeStr ? ' · ' + esc(sizeStr) : ''}</div>` +
           noteHtml +
         `</div>` +

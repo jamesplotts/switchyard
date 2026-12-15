@@ -173,4 +173,34 @@ func TestWatchFolderManualAndDeleteAndAutoInstall(t *testing.T) {
 	if string(raw) != "dll-v1" {
 		t.Fatalf("DLL was overwritten while game running: got %q", string(raw))
 	}
+
+	// Queue the held DLL zip from in-game Switchyard Link and simulate Railroader closing.
+	if _, err := store.UpdateSettings(func(s *config.Settings) {
+		s.WatchDeleteAfterInstall = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.QueueWatchZip("TestDLL_v2.zip", false, true, false); err != nil {
+		t.Fatalf("QueueWatchZip failed: %v", err)
+	}
+	st = mgr.WatchStatus()
+	if len(st.Pending) != 1 || !st.Pending[0].Queued {
+		t.Fatalf("expected TestDLL_v2.zip marked queued, got %+v", st.Pending)
+	}
+	if gs := mgr.GameStatus(); len(gs.QueuedWatch) != 1 || gs.QueuedWatch[0] != "TestDLL_v2.zip" {
+		t.Fatalf("expected QueuedWatch to contain TestDLL_v2.zip, got %+v", gs.QueuedWatch)
+	}
+
+	// Apply queued updates (as happens when Railroader exits): should install v2 and delete the zip.
+	mgr.applyQueuedUpdates(ctx)
+	raw, _ = os.ReadFile(filepath.Join(modsDir, "TestDLL", "TestDLL.dll"))
+	if string(raw) != "dll-v2" {
+		t.Fatalf("expected dll-v2 after applyQueuedUpdates, got %q", string(raw))
+	}
+	if _, err := os.Stat(dllZipV2); !os.IsNotExist(err) {
+		t.Fatalf("expected TestDLL_v2.zip deleted after queued install")
+	}
+	if gs := mgr.GameStatus(); len(gs.QueuedWatch) != 0 {
+		t.Fatalf("expected QueuedWatch cleared, got %+v", gs.QueuedWatch)
+	}
 }

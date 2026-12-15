@@ -46,6 +46,7 @@ type WatchPendingZip struct {
 	DetectedAt string            `json:"detectedAt"`
 	Mods       []WatchModSummary `json:"mods"`
 	Note       string            `json:"note,omitempty"`
+	Queued     bool              `json:"queued,omitempty"`
 }
 
 // WatchStatus reports the current watch folder configuration and pending zips.
@@ -164,10 +165,15 @@ func (m *Manager) WatchStatus() WatchStatus {
 			dirExists = true
 		}
 	}
+	queuedSet := make(map[string]bool)
+	for _, q := range m.store.PendingWatchZips() {
+		queuedSet[q] = true
+	}
 	w := &m.watch
 	w.mu.Lock()
 	pending := make([]WatchPendingZip, 0, len(w.pending))
 	for _, p := range w.pending {
+		p.Queued = queuedSet[p.FileName]
 		pending = append(pending, p)
 	}
 	w.mu.Unlock()
@@ -225,18 +231,97 @@ func (m *Manager) ScanWatchFolder(ctx context.Context) (int, error) {
 	return found, nil
 }
 
-// DismissWatchedZip removes one pending zip (or all if fileName == "") from the pending list.
+// DismissWatchedZip removes one pending zip (or all if fileName == "") from the pending list
+// and takes it off the install-on-quit queue if queued.
 func (m *Manager) DismissWatchedZip(fileName string) {
+	clean := strings.TrimSpace(fileName)
 	w := &m.watch
 	w.mu.Lock()
 	w.initMapsLocked()
-	if strings.TrimSpace(fileName) == "" {
+	if clean == "" {
 		w.pending = make(map[string]WatchPendingZip)
 	} else {
-		delete(w.pending, fileName)
+		delete(w.pending, clean)
 	}
 	w.mu.Unlock()
+
+	queued := m.store.PendingWatchZips()
+	if len(queued) > 0 {
+		_, relaunch := m.store.PendingUpdates()
+		if clean == "" {
+			_ = m.store.SetPendingWatchZips(nil, relaunch)
+		} else {
+			var next []string
+			for _, q := range queued {
+				if q != clean {
+					next = append(next, q)
+				}
+			}
+			_ = m.store.SetPendingWatchZips(next, relaunch)
+		}
+	}
 	m.notifyChanged("")
+}
+
+// QueueWatchZip queues (or unqueues) a pending watch-folder .zip file to install when
+// Railroader closes. When all is true, every currently pending watch zip is queued (or
+// cleared when queue is false).
+func (m *Manager) QueueWatchZip(fileName string, all, queue, relaunch bool) error {
+	dir := ResolveWatchDir(m.store.Settings().WatchDir)
+	if dir == "" {
+		return fmt.Errorf("no watch folder is configured")
+	}
+
+	cur := m.store.PendingWatchZips()
+	keep := make(map[string]bool, len(cur))
+	for _, q := range cur {
+		keep[q] = true
+	}
+
+	if all {
+		if !queue {
+			keep = map[string]bool{}
+		} else {
+			w := &m.watch
+			w.mu.Lock()
+			for name := range w.pending {
+				keep[name] = true
+			}
+			w.mu.Unlock()
+		}
+	} else {
+		cleanName := filepath.Base(strings.TrimSpace(fileName))
+		if cleanName == "" || cleanName == "." || cleanName == ".." || cleanName != strings.TrimSpace(fileName) {
+			return fmt.Errorf("invalid zip filename")
+		}
+		if !strings.EqualFold(filepath.Ext(cleanName), ".zip") {
+			return fmt.Errorf("only .zip files can be queued")
+		}
+		if queue {
+			fullPath := filepath.Join(dir, cleanName)
+			if _, err := os.Stat(fullPath); err != nil {
+				return fmt.Errorf("zip file no longer exists: %s", cleanName)
+			}
+			keep[cleanName] = true
+		} else {
+			delete(keep, cleanName)
+		}
+	}
+
+	next := make([]string, 0, len(keep))
+	for name := range keep {
+		next = append(next, name)
+	}
+	sort.Strings(next)
+
+	if err := m.store.SetPendingWatchZips(next, relaunch); err != nil {
+		return err
+	}
+	if queue && len(next) > 0 {
+		m.logEvent("info", "", fmt.Sprintf("Queued %d watch-folder mod zip(s) from in game; they install when Railroader closes.", len(next)))
+	}
+	m.notifyChanged("")
+	return nil
 }
 
 // InstallWatchedZip installs a single .zip file from the configured watch folder.
