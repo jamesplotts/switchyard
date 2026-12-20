@@ -1,5 +1,7 @@
 # Switchyard — Git Mod Manager for Railroader
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
 **Switchyard** is a lightweight, single-binary desktop mod manager for **Railroader 0.6+ (Maintenance of Way)** that tracks mod **Git repositories** directly.
 
 Register any GitHub, GitLab, Codeberg/Gitea, or generic Git repository, search GitHub for open-source Railroader mods, check for new releases with one click, and install or update mods straight into your Railroader `Mods/` folder — with staged enable/disable toggling, automatic version backups & rollback, full dependency/conflict/pin tracking, and cross-platform Windows, Linux/Steam Deck, and macOS support.
@@ -108,4 +110,4 @@ go build -o switchyard .
 
 ## License
 
-MIT
+[MIT + NO CLAUDE (MITNC-1.0)](LICENSE)
