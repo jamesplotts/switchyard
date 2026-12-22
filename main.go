@@ -19,10 +19,11 @@ import (
 	"switchyard/internal/appinstall"
 	"switchyard/internal/config"
 	"switchyard/internal/manager"
+	"switchyard/internal/procutil"
 	"switchyard/internal/server"
 )
 
-var version = "0.7.0"
+var version = "0.7.1"
 
 func main() {
 	manager.CleanupOldSelfUpdate()
@@ -318,7 +319,8 @@ func desktopNotify(title, body string) error {
 			"$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);" +
 			"$x = $t.GetElementsByTagName('text'); $x.Item(0).AppendChild($t.CreateTextNode($env:SY_TITLE)) > $null; $x.Item(1).AppendChild($t.CreateTextNode($env:SY_BODY)) > $null;" +
 			"[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Switchyard').Show([Windows.UI.Notifications.ToastNotification]::new($t))"
-		cmd = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+		cmd = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
+		procutil.HideWindow(cmd)
 		cmd.Env = append(os.Environ(), "SY_TITLE="+title, "SY_BODY="+body)
 	case "darwin":
 		cmd = exec.Command("osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title, body)

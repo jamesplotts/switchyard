@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 
+	"switchyard/internal/procutil"
 	"switchyard/internal/server/web"
 )
 
@@ -219,7 +220,9 @@ func installWindows(exePath string, createDesktop bool) (Status, error) {
 	if createDesktop {
 		psScript := fmt.Sprintf(`$d = [Environment]::GetFolderPath('Desktop'); $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'Switchyard.lnk')); $s.TargetPath = '%s'; $s.WorkingDirectory = '%s'; $s.IconLocation = '%s'; $s.Description = 'Railroader Git Mod Manager'; $s.Save()`,
 			escapePS(targetBin), escapePS(installDir), escapePS(iconPath))
-		_ = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript).Run()
+		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
+		procutil.HideWindow(cmd)
+		_ = cmd.Run()
 	}
 
 	return GetStatus(), nil
@@ -228,7 +231,9 @@ func installWindows(exePath string, createDesktop bool) (Status, error) {
 func createWindowsLNK(lnkPath, targetBin, iconPath string) error {
 	psScript := fmt.Sprintf(`$s = (New-Object -ComObject WScript.Shell).CreateShortcut('%s'); $s.TargetPath = '%s'; $s.WorkingDirectory = '%s'; $s.IconLocation = '%s'; $s.Description = 'Railroader Git Mod Manager'; $s.Save()`,
 		escapePS(lnkPath), escapePS(targetBin), escapePS(filepath.Dir(targetBin)), escapePS(iconPath))
-	out, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript).CombinedOutput()
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
+	procutil.HideWindow(cmd)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}

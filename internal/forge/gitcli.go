@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"switchyard/internal/modinfo"
+	"switchyard/internal/procutil"
 )
 
 // fetchGenericGit uses the system `git` binary (`git ls-remote`) to resolve the latest tag or branch HEAD
@@ -19,6 +20,7 @@ func fetchGenericGit(ctx context.Context, ref RepoRef, opts Options) (*ReleaseIn
 
 	if opts.Channel != ChannelBranch {
 		cmd := exec.CommandContext(ctx, "git", "ls-remote", "--tags", "--refs", ref.CloneURL)
+		procutil.HideWindow(cmd)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return nil, fmt.Errorf("git ls-remote failed: %s", strings.TrimSpace(string(out)))
@@ -57,6 +59,7 @@ func fetchGenericGit(ctx context.Context, ref RepoRef, opts Options) (*ReleaseIn
 		branchLabel = strings.TrimSpace(opts.Branch)
 	}
 	cmd := exec.CommandContext(ctx, "git", "ls-remote", ref.CloneURL, targetRef)
+	procutil.HideWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("git ls-remote failed: %s", strings.TrimSpace(string(out)))

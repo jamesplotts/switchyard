@@ -17,6 +17,7 @@ import (
 
 	"switchyard/internal/forge"
 	"switchyard/internal/modinfo"
+	"switchyard/internal/procutil"
 )
 
 // ProgressFunc reports installation progress (phase, 0-100 percent, human message).
@@ -769,6 +770,7 @@ func shallowClone(ctx context.Context, cloneURL, gitRef, destDir string) error {
 	}
 	args = append(args, cloneURL, destDir)
 	cmd := exec.CommandContext(ctx, "git", args...)
+	procutil.HideWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("git clone failed: %s", strings.TrimSpace(string(out)))
