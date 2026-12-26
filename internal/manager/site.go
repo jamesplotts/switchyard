@@ -12,11 +12,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"switchyard/internal/config"
+	"switchyard/internal/forge"
 	"switchyard/internal/installer"
 	"switchyard/internal/modinfo"
 )
@@ -340,6 +342,110 @@ func (m *Manager) LookupSiteMod(ctx context.Context, slug string) SiteModDetail 
 		}
 	}
 	return detail
+}
+
+// siteCatalogSnapshot returns the cached railroadermods.com catalog (refreshing if stale),
+// sorted alphabetically by title.
+func siteCatalogSnapshot(ctx context.Context) []config.SiteMod {
+	siteZips.mu.Lock()
+	stale := siteZips.bySlug == nil || time.Since(siteZips.at) > 10*time.Minute
+	siteZips.mu.Unlock()
+	if stale {
+		_, _ = fetchSiteCatalog(ctx)
+	}
+	siteZips.mu.Lock()
+	out := make([]config.SiteMod, 0, len(siteZips.bySlug))
+	for _, sm := range siteZips.bySlug {
+		out = append(out, sm)
+	}
+	siteZips.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Title) < strings.ToLower(out[j].Title)
+	})
+	return out
+}
+
+func siteModToSearchResult(sm config.SiteMod) (forge.SearchResult, bool) {
+	if strings.TrimSpace(sm.Repo) == "" {
+		return forge.SearchResult{}, false
+	}
+	ref, err := forge.ParseRepoURL(sm.Repo, "")
+	if err != nil || ref.CanonicalURL == "" {
+		return forge.SearchResult{}, false
+	}
+	desc := strings.TrimSpace(sm.Tagline)
+	if sm.Title != "" && compactSearchText(sm.Title) != compactSearchText(ref.Repo) {
+		if desc != "" {
+			desc = sm.Title + " — " + desc
+		} else {
+			desc = sm.Title
+		}
+	}
+	name := sm.Title
+	if strings.TrimSpace(name) == "" {
+		name = ref.Repo
+	}
+	return forge.SearchResult{
+		FullName:    ref.Owner + "/" + ref.Repo,
+		Owner:       ref.Owner,
+		Name:        name,
+		HTMLURL:     ref.CanonicalURL,
+		Description: desc,
+		Topics:      []string{"railroadermods.com"},
+	}, true
+}
+
+func compactSearchText(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func matchesSiteQuery(sm config.SiteMod, query string) bool {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return true
+	}
+	hay := strings.ToLower(sm.Title + " " + sm.Slug + " " + sm.Identifier + " " + sm.Tagline + " " + sm.Repo)
+	compactHay := compactSearchText(sm.Title + " " + sm.Slug + " " + sm.Identifier + " " + sm.Repo)
+
+	// Match either full compact query (e.g. "quicktab" <-> "Quick Tab") or every space-separated term.
+	if cq := compactSearchText(q); cq != "" && strings.Contains(compactHay, cq) {
+		return true
+	}
+	terms := strings.Fields(strings.ToLower(q))
+	if len(terms) == 0 {
+		return true
+	}
+	for _, term := range terms {
+		if strings.Contains(hay, term) {
+			continue
+		}
+		if ct := compactSearchText(term); ct != "" && strings.Contains(compactHay, ct) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// SearchSiteCatalog returns railroadermods.com catalog mods matching query as Discover SearchResults.
+func SearchSiteCatalog(ctx context.Context, query string) []forge.SearchResult {
+	all := siteCatalogSnapshot(ctx)
+	var items []forge.SearchResult
+	for _, sm := range all {
+		if !matchesSiteQuery(sm, query) {
+			continue
+		}
+		if sr, ok := siteModToSearchResult(sm); ok {
+			items = append(items, sr)
+		}
+	}
+	return items
 }
 
 func siteRepoKey(u string) string {

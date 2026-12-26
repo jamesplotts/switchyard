@@ -910,23 +910,141 @@ func (m *Manager) UpdateAll(ctx context.Context) UpdateAllResult {
 	return res
 }
 
-// DiscoverGitHub searches GitHub repositories for Railroader mods and annotates already-registered repos.
+// DiscoverGitHub searches railroadermods.com and GitHub repositories for Railroader mods
+// and annotates already-registered repos.
 func (m *Manager) DiscoverGitHub(ctx context.Context, query, mode, sortBy string, page int) (*forge.SearchResponse, error) {
+	if page < 1 {
+		page = 1
+	}
+	normMode := strings.ToLower(strings.TrimSpace(mode))
+
+	// Dedicated railroadermods.com catalog view (instant, zero GitHub API calls).
+	if normMode == "site" {
+		const perPage = 24
+		all := SearchSiteCatalog(ctx, query)
+		start := (page - 1) * perPage
+		if start > len(all) {
+			start = len(all)
+		}
+		end := start + perPage
+		if end > len(all) {
+			end = len(all)
+		}
+		resp := &forge.SearchResponse{
+			TotalCount: len(all),
+			Page:       page,
+			PerPage:    perPage,
+			Query:      strings.TrimSpace(query),
+			Items:      all[start:end],
+		}
+		m.markRegisteredSearchResults(resp)
+		return resp, nil
+	}
+
 	token := m.store.Settings().GitHubToken
 	resp, err := forge.SearchGitHubMods(ctx, query, mode, sortBy, page, token)
-	if err != nil {
+
+	// In default ("all") mode on page 1, also merge matching railroadermods.com catalog entries
+	// so curated mods whose GitHub repo lacks a description/topic (like Quick Tab) are always found.
+	if (normMode == "" || normMode == "all") && page == 1 {
+		siteItems := SearchSiteCatalog(ctx, query)
+		if err != nil {
+			if len(siteItems) > 0 {
+				fallback := &forge.SearchResponse{
+					TotalCount: len(siteItems),
+					Page:       1,
+					PerPage:    24,
+					Query:      strings.TrimSpace(query),
+					Items:      siteItems,
+				}
+				m.markRegisteredSearchResults(fallback)
+				return fallback, nil
+			}
+			return nil, err
+		}
+		if len(siteItems) > 0 {
+			mergeSiteDiscoverResults(resp, siteItems, strings.TrimSpace(query) != "")
+		}
+	} else if err != nil {
 		return nil, err
 	}
+
 	m.markRegisteredSearchResults(resp)
 	return resp, nil
 }
 
-// DiscoverDependency searches GitHub for a Railroader mod identifier (using Info.json code search if a token is set).
+func mergeSiteDiscoverResults(resp *forge.SearchResponse, siteItems []forge.SearchResult, prioritizeSite bool) {
+	if resp == nil || len(siteItems) == 0 {
+		return
+	}
+	idxByURL := make(map[string]int, len(resp.Items))
+	for i, it := range resp.Items {
+		idxByURL[strings.ToLower(strings.TrimRight(it.HTMLURL, "/"))] = i
+	}
+	var extras []forge.SearchResult
+	for _, sm := range siteItems {
+		key := strings.ToLower(strings.TrimRight(sm.HTMLURL, "/"))
+		if idx, exists := idxByURL[key]; exists {
+			if strings.TrimSpace(resp.Items[idx].Description) == "" && sm.Description != "" {
+				resp.Items[idx].Description = sm.Description
+			}
+			hasSiteTopic := false
+			for _, t := range resp.Items[idx].Topics {
+				if strings.EqualFold(t, "railroadermods.com") {
+					hasSiteTopic = true
+					break
+				}
+			}
+			if !hasSiteTopic {
+				resp.Items[idx].Topics = append([]string{"railroadermods.com"}, resp.Items[idx].Topics...)
+			}
+			continue
+		}
+		extras = append(extras, sm)
+	}
+	if len(extras) == 0 {
+		return
+	}
+	if prioritizeSite {
+		resp.Items = append(extras, resp.Items...)
+	} else {
+		resp.Items = append(resp.Items, extras...)
+	}
+	if resp.TotalCount < len(resp.Items) {
+		resp.TotalCount = len(resp.Items)
+	}
+}
+
+// DiscoverDependency searches railroadermods.com and GitHub for a Railroader mod identifier.
 func (m *Manager) DiscoverDependency(ctx context.Context, identifier string) (*forge.SearchResponse, error) {
+	id := strings.TrimSpace(identifier)
+	var siteMatches []forge.SearchResult
+	for _, sm := range siteCatalogSnapshot(ctx) {
+		if sm.Identifier != "" && strings.EqualFold(sm.Identifier, id) {
+			if sr, ok := siteModToSearchResult(sm); ok {
+				siteMatches = append(siteMatches, sr)
+			}
+		}
+	}
+
 	token := m.store.Settings().GitHubToken
 	resp, err := forge.SearchGitHubDependency(ctx, identifier, token)
 	if err != nil {
+		if len(siteMatches) > 0 {
+			fallback := &forge.SearchResponse{
+				TotalCount: len(siteMatches),
+				Page:       1,
+				PerPage:    12,
+				Query:      id,
+				Items:      siteMatches,
+			}
+			m.markRegisteredSearchResults(fallback)
+			return fallback, nil
+		}
 		return nil, err
+	}
+	if len(siteMatches) > 0 {
+		mergeSiteDiscoverResults(resp, siteMatches, true)
 	}
 	m.markRegisteredSearchResults(resp)
 	return resp, nil

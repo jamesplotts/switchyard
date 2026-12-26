@@ -1033,7 +1033,16 @@
           res = await api('/api/mods', { method: 'POST', body: JSON.stringify({ repoUrl, installNow: true }) });
         }
       } else {
-        res = await api('/api/mods', { method: 'POST', body: JSON.stringify({ repoUrl, installNow: true }) });
+        const normUrl = (repoUrl || '').toLowerCase().replace(/\.git$/, '').replace(/\/+$/, '');
+        const existing = state.mods.find((x) =>
+          (x.repoCanonicalUrl && x.repoCanonicalUrl.toLowerCase().replace(/\.git$/, '').replace(/\/+$/, '') === normUrl) ||
+          (x.repoUrl && x.repoUrl.toLowerCase().replace(/\.git$/, '').replace(/\/+$/, '') === normUrl)
+        );
+        if (existing) {
+          res = await api(`/api/mods/${encodeURIComponent(existing.id)}/install`, { method: 'POST', body: '{}' });
+        } else {
+          res = await api('/api/mods', { method: 'POST', body: JSON.stringify({ repoUrl, installNow: true }) });
+        }
       }
       await refreshMods();
       await loadDetected();
@@ -1461,16 +1470,29 @@
     }
   }
 
-  // --- Discover on GitHub ---
+  // --- Discover ---
   function applyInitialRoute() {
     const params = new URLSearchParams(window.location.search);
     const view = (params.get('view') || '').toLowerCase();
     const slug = (params.get('mod') || '').trim();
+    const repo = (params.get('repo') || '').trim();
+    const addRepo = (params.get('add') || '').trim();
     if (slug) {
       state.discover.spotlightSlug = slug;
       state.discover.showSiteList = false;
       switchView('discover');
-      loadDiscoverSpotlight(slug);
+      loadDiscoverSpotlight(slug, repo);
+      return;
+    }
+    if (addRepo) {
+      switchView('mods');
+      $('#form-add-repo').reset();
+      $('#add-url').value = addRepo;
+      $('#add-install-now').checked = true;
+      $('#probe-result').classList.add('hidden');
+      $('#add-branch-wrap').classList.add('hidden');
+      openModal('modal-add');
+      try { window.history.replaceState(null, '', window.location.pathname); } catch (_) {}
       return;
     }
     if (view === 'discover') {
@@ -1484,7 +1506,7 @@
     }
   }
 
-  async function loadDiscoverSpotlight(slug) {
+  async function loadDiscoverSpotlight(slug, fallbackRepo = '') {
     state.discover.spotlightLoading = true;
     const fromNews = ((state.site && state.site.newMods) || []).find(
       (m) => (m.slug || '').toLowerCase() === slug.toLowerCase()
@@ -1495,12 +1517,16 @@
     renderDiscoverSpotlight();
     try {
       const detail = await api(`/api/site/mod/${encodeURIComponent(slug)}`);
+      if (fallbackRepo && !detail.repo) {
+        detail.repo = fallbackRepo;
+      }
       state.discover.spotlightMod = detail;
     } catch (_) {
       if (!state.discover.spotlightMod) {
         state.discover.spotlightMod = {
           slug,
           title: slug,
+          repo: fallbackRepo,
           url: `https://railroadermods.com/mod/${encodeURIComponent(slug)}`,
         };
       }
@@ -1701,8 +1727,9 @@
     if (state.discover.loading) {
       banner.classList.add('hidden');
       pager.classList.add('hidden');
-      meta.textContent = 'Searching GitHub...';
-      grid.innerHTML = `<div class="muted" style="grid-column:1/-1;text-align:center;padding:36px;">Searching GitHub repositories...</div>`;
+      const srcLabel = state.discover.mode === 'site' ? 'railroadermods.com' : 'railroadermods.com & GitHub';
+      meta.textContent = `Searching ${srcLabel}...`;
+      grid.innerHTML = `<div class="muted" style="grid-column:1/-1;text-align:center;padding:36px;">Searching ${srcLabel}...</div>`;
       return;
     }
 

@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -23,7 +27,7 @@ import (
 	"switchyard/internal/server"
 )
 
-var version = "0.7.1"
+var version = "0.7.2"
 
 func main() {
 	manager.CleanupOldSelfUpdate()
@@ -75,6 +79,52 @@ func main() {
 		return
 	}
 
+	// Check for a switchyard:// URI argument (from browser protocol handler).
+	initialPath := ""
+	for _, arg := range flag.Args() {
+		if p := parseSwitchyardURI(arg); p != "" {
+			initialPath = p
+			break
+		}
+	}
+
+	// Headless CLI commands: if Switchyard is already running, forward over localhost
+	// so the live daemon updates its in-memory state, saves cleanly, and notifies the UI.
+	if *cliAdd != "" {
+		if runningURL := findRunningSwitchyard(*portFlag, *modsDirFlag); runningURL != "" {
+			v, err := cliAddViaRunning(runningURL, *cliAdd, *cliInstall)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "error: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Printf("Registered %s (%s) — latest: %s, installed: %s\n",
+				v.DisplayName, v.RepoDisplayPath, emptyDash(v.LatestVersion), emptyDash(v.InstalledVersion))
+			return
+		}
+	}
+
+	if *cliCheck || *cliUpdateAll {
+		if runningURL := findRunningSwitchyard(*portFlag, *modsDirFlag); runningURL != "" {
+			if err := cliCheckAndUpdateViaRunning(runningURL, *cliUpdateAll); err != nil {
+				fmt.Fprintf(os.Stderr, "error: %v\n", err)
+				os.Exit(1)
+			}
+			return
+		}
+	}
+
+	// If launched interactively (or via switchyard:// URI) while already running, just open the UI.
+	if *cliAdd == "" && !*cliCheck && !*cliUpdateAll {
+		if existingURL := findRunningSwitchyard(*portFlag, *modsDirFlag); existingURL != "" {
+			target := existingURL + initialPath
+			if !*noBrowser {
+				_ = openBrowser(target)
+			}
+			fmt.Printf("Switchyard is already running at %s\n", existingURL)
+			return
+		}
+	}
+
 	store, err := config.OpenStore(*dataDirFlag, *modsDirFlag)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "switchyard: failed to initialize store: %v\n", err)
@@ -82,7 +132,7 @@ func main() {
 	}
 	mgr := manager.New(store)
 
-	// Headless CLI commands.
+	// Headless CLI commands (when Switchyard is not currently running).
 	if *cliAdd != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
@@ -133,7 +183,7 @@ func main() {
 		existingURL := "http://" + addr
 		if isSwitchyardRunning(existingURL) {
 			if !*noBrowser {
-				_ = openBrowser(existingURL)
+				_ = openBrowser(existingURL + initialPath)
 			}
 			fmt.Printf("Switchyard is already running at %s\n", existingURL)
 			return
@@ -152,8 +202,10 @@ func main() {
 		os.Exit(1)
 	}
 
+	appinstall.EnsureProtocolHandler()
+
 	actualPort := ln.Addr().(*net.TCPAddr).Port
-	url := "http://" + ln.Addr().String()
+	baseURL := "http://" + ln.Addr().String()
 	quitCh := make(chan struct{}, 1)
 	restartCh := make(chan struct{}, 1)
 	triggerQuit := func() {
@@ -195,12 +247,12 @@ func main() {
 		}
 	}()
 
-	fmt.Printf("Switchyard v%s running at %s\n", version, url)
+	fmt.Printf("Switchyard v%s running at %s\n", version, baseURL)
 	fmt.Printf("Railroader Mods Dir: %s\n", emptyDash(store.Settings().ModsDir))
 	fmt.Println("Press Ctrl+C (or click Quit Switchyard in the UI) to stop.")
 
 	if !*noBrowser {
-		_ = openBrowser(url)
+		_ = openBrowser(baseURL + initialPath)
 	}
 
 	sigCh := make(chan os.Signal, 1)
@@ -276,6 +328,258 @@ func isSwitchyardRunning(baseURL string) bool {
 	}
 	resp.Body.Close()
 	return resp.StatusCode == http.StatusOK
+}
+
+// findRunningSwitchyard checks the target port and <Railroader>/switchyard.json
+// to locate an already-running Switchyard instance on localhost.
+func findRunningSwitchyard(portFlag int, modsDir string) string {
+	var candidates []string
+	if portFlag > 0 {
+		candidates = append(candidates, fmt.Sprintf("http://127.0.0.1:%d", portFlag))
+	}
+	if p := readRunningPortFile(modsDir); p > 0 && p != portFlag {
+		candidates = append(candidates, fmt.Sprintf("http://127.0.0.1:%d", p))
+	}
+	for _, u := range candidates {
+		if isSwitchyardRunning(u) {
+			return u
+		}
+	}
+	return ""
+}
+
+func readRunningPortFile(modsDir string) int {
+	dir := strings.TrimSpace(modsDir)
+	if dir == "" {
+		dir = config.BestModsDir()
+	}
+	if dir == "" {
+		return 0
+	}
+	path := filepath.Join(filepath.Dir(filepath.Clean(dir)), "switchyard.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	var info struct {
+		Port int `json:"port"`
+	}
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return 0
+	}
+	if info.Port <= 0 || info.Port >= 65536 {
+		return 0
+	}
+	return info.Port
+}
+
+// parseSwitchyardURI converts a switchyard:// URI into a local web UI query path.
+// Supported forms:
+//   - switchyard://mod/<slug>
+//   - switchyard://install?mod=<slug>&repo=<url>
+//   - switchyard://discover
+//   - switchyard://mods | settings | detected | link | logs
+func parseSwitchyardURI(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if !strings.HasPrefix(strings.ToLower(raw), "switchyard://") {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Host))
+	pathPart := strings.Trim(u.Path, "/")
+	q := u.Query()
+
+	switch host {
+	case "mod":
+		slug := strings.TrimSpace(pathPart)
+		if slug == "" {
+			slug = strings.TrimSpace(q.Get("mod"))
+		}
+		if slug == "" {
+			return "/?view=discover"
+		}
+		params := url.Values{}
+		params.Set("view", "discover")
+		params.Set("mod", slug)
+		if repo := strings.TrimSpace(q.Get("repo")); repo != "" {
+			params.Set("repo", repo)
+		}
+		return "/?" + params.Encode()
+	case "install", "add":
+		slug := strings.TrimSpace(q.Get("mod"))
+		repo := strings.TrimSpace(q.Get("repo"))
+		if slug != "" {
+			params := url.Values{}
+			params.Set("view", "discover")
+			params.Set("mod", slug)
+			if repo != "" {
+				params.Set("repo", repo)
+			}
+			return "/?" + params.Encode()
+		}
+		if repo != "" {
+			params := url.Values{}
+			params.Set("view", "mods")
+			params.Set("add", repo)
+			return "/?" + params.Encode()
+		}
+		return "/?view=discover"
+	case "mods", "discover", "detected", "link", "logs", "settings":
+		return "/?view=" + host
+	default:
+		return ""
+	}
+}
+
+func doRunningAPI(method, endpoint string, body any, timeout time.Duration) (int, []byte, error) {
+	var reader io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		reader = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, endpoint, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("X-Switchyard-Request", "1")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	c := &http.Client{Timeout: timeout}
+	resp, err := c.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, data, err
+}
+
+func apiErrorMessage(data []byte, status int) string {
+	var e struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(data, &e) == nil && strings.TrimSpace(e.Error) != "" {
+		return e.Error
+	}
+	if s := strings.TrimSpace(string(data)); s != "" {
+		return s
+	}
+	return fmt.Sprintf("HTTP %d", status)
+}
+
+func cliAddViaRunning(baseURL, repoURL string, installNow bool) (*manager.ModView, error) {
+	status, data, err := doRunningAPI("POST", baseURL+"/api/mods", manager.RegisterRequest{
+		RepoURL:    repoURL,
+		InstallNow: installNow,
+	}, 5*time.Minute)
+	if err != nil {
+		return nil, err
+	}
+	if status >= 200 && status < 300 {
+		var v manager.ModView
+		if err := json.Unmarshal(data, &v); err != nil {
+			return nil, err
+		}
+		return &v, nil
+	}
+	errMsg := apiErrorMessage(data, status)
+	// If already registered and --install was requested, install/update the existing entry.
+	if installNow && strings.Contains(strings.ToLower(errMsg), "already registered") {
+		listStatus, listData, listErr := doRunningAPI("GET", baseURL+"/api/mods", nil, 15*time.Second)
+		if listErr == nil && listStatus == http.StatusOK {
+			var listResp struct {
+				Mods []manager.ModView `json:"mods"`
+			}
+			if json.Unmarshal(listData, &listResp) == nil {
+				normWant := normCLIURL(repoURL)
+				for _, m := range listResp.Mods {
+					if normCLIURL(m.RepoURL) == normWant || normCLIURL(m.RepoCanonicalURL) == normWant {
+						iStatus, iData, iErr := doRunningAPI("POST", baseURL+"/api/mods/"+url.PathEscape(m.ID)+"/install", map[string]any{}, 10*time.Minute)
+						if iErr != nil {
+							return nil, iErr
+						}
+						if iStatus < 200 || iStatus >= 300 {
+							return nil, fmt.Errorf("%s", apiErrorMessage(iData, iStatus))
+						}
+						var v manager.ModView
+						if err := json.Unmarshal(iData, &v); err != nil {
+							return nil, err
+						}
+						return &v, nil
+					}
+				}
+			}
+		}
+	}
+	return nil, fmt.Errorf("%s", errMsg)
+}
+
+func normCLIURL(u string) string {
+	u = strings.ToLower(strings.TrimSpace(u))
+	u = strings.TrimSuffix(strings.TrimSuffix(u, "/"), ".git")
+	u = strings.TrimPrefix(strings.TrimPrefix(u, "https://"), "http://")
+	return strings.TrimPrefix(u, "www.")
+}
+
+func cliCheckAndUpdateViaRunning(baseURL string, updateAll bool) error {
+	status, data, err := doRunningAPI("POST", baseURL+"/api/mods/check", map[string]any{}, 5*time.Minute)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("%s", apiErrorMessage(data, status))
+	}
+	var checkResp struct {
+		Mods []manager.ModView `json:"mods"`
+		Site manager.SiteNews  `json:"site"`
+	}
+	if err := json.Unmarshal(data, &checkResp); err != nil {
+		return err
+	}
+	printModTable(checkResp.Mods)
+	if len(checkResp.Site.NewMods) > 0 {
+		fmt.Printf("\nNew on railroadermods.com since the last check:\n")
+		for _, m := range checkResp.Site.NewMods {
+			fmt.Printf("  %s  %s\n", m.Title, m.URL)
+		}
+	}
+	if !updateAll {
+		return nil
+	}
+	uStatus, uData, err := doRunningAPI("POST", baseURL+"/api/mods/update-all", map[string]any{}, 20*time.Minute)
+	if err != nil {
+		return err
+	}
+	if uStatus < 200 || uStatus >= 300 {
+		return fmt.Errorf("%s", apiErrorMessage(uData, uStatus))
+	}
+	var res struct {
+		Updated       int      `json:"updated"`
+		Failed        int      `json:"failed"`
+		SkippedPinned []string `json:"skippedPinned"`
+		Errors        []string `json:"errors"`
+	}
+	if err := json.Unmarshal(uData, &res); err != nil {
+		return err
+	}
+	fmt.Printf("\nUpdated: %d, Skipped (pinned): %d, Failed: %d\n", res.Updated, len(res.SkippedPinned), res.Failed)
+	for _, name := range res.SkippedPinned {
+		fmt.Printf("  skipped (pinned by another mod): %s\n", name)
+	}
+	for _, e := range res.Errors {
+		fmt.Fprintf(os.Stderr, "  error: %s\n", e)
+	}
+	if res.Failed > 0 {
+		return fmt.Errorf("%d update(s) failed", res.Failed)
+	}
+	return nil
 }
 
 func openBrowser(url string) error {

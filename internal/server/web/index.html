@@ -181,8 +181,8 @@
       <section class="view" id="view-discover">
         <header class="view-header">
           <div>
-            <h1>Discover Railroader Mods on GitHub</h1>
-            <p class="subtitle">Search public GitHub repositories for open-source Railroader mods and register or install them in one click.</p>
+            <h1>Discover Railroader Mods</h1>
+            <p class="subtitle">Search railroadermods.com and public GitHub repositories for Railroader mods and register or install them in one click.</p>
           </div>
         </header>
 
@@ -191,19 +191,20 @@
         <form class="discover-bar" id="discover-form">
           <div class="search-wrap" style="max-width:none;flex:1 1 260px;">
             <span class="search-ico">⌕</span>
-            <input type="search" id="discover-query" placeholder="Search mods (e.g. passenger, whittier, livery, stock, UI) — leave blank for all..." autocomplete="off" />
+            <input type="search" id="discover-query" placeholder="Search mods (e.g. quicktab, passenger, whittier, livery, stock) — leave blank for all..." autocomplete="off" />
           </div>
           <select id="discover-sort" class="discover-select">
             <option value="updated">Recently Updated</option>
             <option value="stars">Most Stars</option>
             <option value="best">Best Match</option>
           </select>
-          <button type="submit" class="btn btn-primary" id="btn-discover-search">Search GitHub</button>
+          <button type="submit" class="btn btn-primary" id="btn-discover-search">Search</button>
         </form>
 
         <div class="filter-bar">
           <div class="filter-pills" id="discover-modes">
             <button type="button" class="pill active" data-mode="all">All Railroader Mods</button>
+            <button type="button" class="pill" data-mode="site">railroadermods.com</button>
             <button type="button" class="pill" data-mode="mow">Railroader 0.6 / MoW</button>
             <button type="button" class="pill" data-mode="topic">Topic: railroader-mod</button>
           </div>

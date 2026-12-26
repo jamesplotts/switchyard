@@ -113,6 +113,7 @@ func Uninstall() (Status, error) {
 		_ = os.Remove(filepath.Join(home, "Desktop", "Switchyard.lnk"))
 		// Also try OneDrive Desktop if present.
 		_ = os.Remove(filepath.Join(home, "OneDrive", "Desktop", "Switchyard.lnk"))
+		unregisterProtocolWindows()
 	case "darwin":
 		_ = os.RemoveAll(filepath.Join(home, "Applications", "Switchyard.app"))
 	}
@@ -150,10 +151,11 @@ Version=1.0
 Name=Switchyard
 GenericName=Railroader Git Mod Manager
 Comment=Track Git mod repositories and install updates to Railroader
-Exec="%s"
+Exec="%s" %%u
 Icon=switchyard
 Terminal=false
 Categories=Game;Utility;
+MimeType=x-scheme-handler/switchyard;
 StartupNotify=true
 `, targetBin)
 
@@ -185,6 +187,9 @@ StartupNotify=true
 func refreshLinuxDesktopDB(home string) {
 	if cmd, err := exec.LookPath("update-desktop-database"); err == nil {
 		_ = exec.Command(cmd, filepath.Join(home, ".local", "share", "applications")).Run()
+	}
+	if cmd, err := exec.LookPath("xdg-mime"); err == nil {
+		_ = exec.Command(cmd, "default", "switchyard.desktop", "x-scheme-handler/switchyard").Run()
 	}
 	if cmd, err := exec.LookPath("gtk-update-icon-cache"); err == nil {
 		_ = exec.Command(cmd, "-f", "-t", filepath.Join(home, ".local", "share", "icons", "hicolor")).Run()
@@ -224,6 +229,9 @@ func installWindows(exePath string, createDesktop bool) (Status, error) {
 		procutil.HideWindow(cmd)
 		_ = cmd.Run()
 	}
+
+	_ = registerProtocolWindows(targetBin)
+	addDirToUserPathWindows(installDir)
 
 	return GetStatus(), nil
 }
@@ -277,6 +285,16 @@ func installDarwin(exePath string) (Status, error) {
   <key>CFBundleVersion</key><string>0.1.0</string>
   <key>CFBundleExecutable</key><string>Switchyard</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>Switchyard Protocol</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>switchyard</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>
 `
