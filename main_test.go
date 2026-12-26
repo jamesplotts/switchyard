@@ -4,7 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"switchyard/internal/config"
 	"switchyard/internal/manager"
@@ -111,4 +116,46 @@ func TestCLIAddViaRunningAlreadyRegisteredInstalls(t *testing.T) {
 	if !installedCalled || v.InstalledVersion != "v1.2.0" {
 		t.Fatalf("expected install endpoint to be called; called=%v view=%+v", installedCalled, v)
 	}
+}
+
+func TestRelaunchSelfUsesCapturedPathAfterBinarySwap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script relaunch test is unix-only")
+	}
+	dir := t.TempDir()
+	binPath := filepath.Join(dir, "switchyard")
+	outFile := filepath.Join(dir, "args.txt")
+
+	// Simulate the old binary being replaced on disk by a new binary at the same path
+	// (leaving the original inode renamed/unlinked).
+	if err := os.WriteFile(binPath, []byte("#!/bin/sh\necho old\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	capturedPath := binPath
+	if err := os.Rename(binPath, binPath+".old"); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\necho \"$@\" > \"" + outFile + "\"\n"
+	if err := os.WriteFile(binPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(binPath + ".old")
+
+	if err := relaunchSelf(capturedPath, 17420, "/tmp/mods", "/tmp/data"); err != nil {
+		t.Fatalf("relaunchSelf failed: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, err := os.ReadFile(outFile); err == nil && strings.TrimSpace(string(raw)) != "" {
+			got := strings.TrimSpace(string(raw))
+			want := "--no-browser --port=17420 --mods-dir /tmp/mods --data-dir /tmp/data"
+			if got != want {
+				t.Fatalf("relaunched args = %q, want %q", got, want)
+			}
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for relaunched process to write %s", outFile)
 }

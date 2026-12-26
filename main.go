@@ -27,10 +27,15 @@ import (
 	"switchyard/internal/server"
 )
 
-var version = "0.7.2"
+var version = "0.7.3"
 
 func main() {
 	manager.CleanupOldSelfUpdate()
+
+	// Capture executable path at startup before any self-update renames or unlinks
+	// the running binary (otherwise /proc/self/exe on Linux becomes "<path>.old (deleted)"
+	// and GetModuleFileName on Windows becomes "<path>.old").
+	selfExePath := currentExecutablePath()
 
 	portFlag := flag.Int("port", 17420, "Localhost HTTP port (0 = auto)")
 	noBrowser := flag.Bool("no-browser", false, "Do not automatically open the UI in your browser")
@@ -241,11 +246,13 @@ func main() {
 	mgr.StartWatchFolder(linkCtx)
 	mgr.StartSelfUpdateCheck(linkCtx, version)
 	portFile := writePortFile(store.Settings().ModsDir, actualPort)
-	defer func() {
+	removePortFile := func() {
 		if portFile != "" {
 			_ = os.Remove(portFile)
+			portFile = ""
 		}
-	}()
+	}
+	defer removePortFile()
 
 	fmt.Printf("Switchyard v%s running at %s\n", version, baseURL)
 	fmt.Printf("Railroader Mods Dir: %s\n", emptyDash(store.Settings().ModsDir))
@@ -266,24 +273,40 @@ func main() {
 		shouldRestart = true
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	stopLink()
+	removePortFile()
+
+	// Short graceful drain, then force-close open SSE connections so the port
+	// is released immediately before the updated binary binds it.
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
 	_ = srv.Shutdown(ctx)
+	_ = srv.Close()
 
 	if shouldRestart {
-		if err := relaunchSelf(actualPort, *modsDirFlag, *dataDirFlag); err != nil {
+		if err := relaunchSelf(selfExePath, actualPort, *modsDirFlag, *dataDirFlag); err != nil {
 			fmt.Fprintf(os.Stderr, "switchyard: updated binary installed, but automatic restart failed: %v\n", err)
 		}
 	}
 }
 
-func relaunchSelf(port int, modsDir, dataDir string) error {
+func currentExecutablePath() string {
 	exePath, err := os.Executable()
 	if err != nil {
-		return err
+		return ""
 	}
 	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
 		exePath = resolved
+	}
+	return exePath
+}
+
+func relaunchSelf(exePath string, port int, modsDir, dataDir string) error {
+	if strings.TrimSpace(exePath) == "" {
+		exePath = currentExecutablePath()
+	}
+	if strings.TrimSpace(exePath) == "" {
+		return fmt.Errorf("cannot locate Switchyard executable")
 	}
 	args := []string{"--no-browser", fmt.Sprintf("--port=%d", port)}
 	if strings.TrimSpace(modsDir) != "" {
@@ -293,8 +316,10 @@ func relaunchSelf(port int, modsDir, dataDir string) error {
 		args = append(args, "--data-dir", dataDir)
 	}
 	cmd := exec.Command(exePath, args...)
+	cmd.Stdin = nil
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
+	procutil.Detach(cmd)
 	return cmd.Start()
 }
 
