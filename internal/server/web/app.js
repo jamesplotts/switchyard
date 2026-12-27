@@ -1801,7 +1801,7 @@
           ${topicsHtml ? `<div class="discover-topics">${topicsHtml}</div>` : ''}
           <div class="discover-meta-row">
             ${it.language ? `<span>${esc(it.language)}</span>` : ''}
-            ${it.updatedAt ? `<span>Updated ${esc(formatDate(it.updatedAt))}</span>` : ''}
+            ${(it.pushedAt || it.updatedAt) ? `<span>Updated ${esc(formatDate(it.pushedAt || it.updatedAt))}</span>` : ''}
           </div>
           <div class="discover-card-actions">
             <a class="small" href="${esc(it.htmlUrl)}" target="_blank" rel="noopener">↗ GitHub</a>
