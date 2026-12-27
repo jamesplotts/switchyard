@@ -70,6 +70,10 @@ type ghCodeSearchResp struct {
 	} `json:"items"`
 }
 
+// mowCutoffDate is the earliest push date for Railroader 0.6 (Maintenance of Way / native mod loader)
+// repositories; pre-0.6 Railloader/StrangeCustoms/UMM repos abandoned before this date cannot run on 0.6+.
+const mowCutoffDate = "2026-10-15"
+
 // BuildGitHubModQuery constructs a GitHub repository search query string for Railroader mods.
 func BuildGitHubModQuery(keyword, mode string) string {
 	kw := strings.TrimSpace(keyword)
@@ -77,14 +81,15 @@ func BuildGitHubModQuery(keyword, mode string) string {
 
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "mow":
-		base := `railroader ("0.6" OR "MoW" OR "Maintenance of Way")`
+		// Avoid parenthesized OR groups, which break qualifiers like pushed:>= in GitHub repo search.
+		qualifiers := "pushed:>=" + mowCutoffDate + " archived:false"
 		if kw == "" {
-			return base + " mod"
+			return "railroader mod " + qualifiers
 		}
 		if strings.Contains(low, "railroader") {
-			return kw + ` ("0.6" OR "MoW")`
+			return kw + " " + qualifiers
 		}
-		return base + " " + kw
+		return "railroader mod " + kw + " " + qualifiers
 	case "topic":
 		base := "topic:railroader-mod OR topic:railroader"
 		if kw == "" {
@@ -157,6 +162,42 @@ func IsDiscoverResultRelevant(it SearchResult) bool {
 	return false
 }
 
+// legacyPreMoWTerms identify repositories explicitly targeting pre-0.6 loaders or marked defunct.
+var legacyPreMoWTerms = []string{
+	"railloader", "strangecustoms", "strange customs", "defunct", "deprecated", "discontinued",
+}
+
+// mowExplicitTerms confirm a repository explicitly targets Railroader 0.6 / MoW.
+var mowExplicitTerms = []string{
+	"0.6", "mow", "maintenance of way", "native mod", "built-in mod",
+}
+
+// IsMoWDiscoverResult reports whether a relevant Discover hit is compatible with the
+// Railroader 0.6 / MoW filter (excluding archived repos, pre-0.6 repos pushed before
+// mowCutoffDate, and explicitly legacy/defunct Railloader/StrangeCustoms-only repos).
+func IsMoWDiscoverResult(it SearchResult) bool {
+	if it.Archived {
+		return false
+	}
+	if p := strings.TrimSpace(it.PushedAt); p != "" {
+		if len(p) >= len(mowCutoffDate) && p[:len(mowCutoffDate)] < mowCutoffDate {
+			return false
+		}
+	}
+	hay := strings.ToLower(it.FullName + " " + it.Description + " " + strings.Join(it.Topics, " "))
+	for _, legacy := range legacyPreMoWTerms {
+		if strings.Contains(hay, legacy) {
+			for _, mow := range mowExplicitTerms {
+				if strings.Contains(hay, mow) {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return true
+}
+
 // SearchGitHubMods queries GitHub's official Repository Search API for Railroader mod repos.
 // Works unauthenticated (10 req/min) or authenticated with a GitHub token (30 req/min).
 func SearchGitHubMods(ctx context.Context, keyword, mode, sortBy string, page int, token string) (*SearchResponse, error) {
@@ -164,6 +205,7 @@ func SearchGitHubMods(ctx context.Context, keyword, mode, sortBy string, page in
 		page = 1
 	}
 	const perPage = 24
+	isMoW := strings.EqualFold(strings.TrimSpace(mode), "mow")
 	q := BuildGitHubModQuery(keyword, mode)
 
 	params := url.Values{}
@@ -208,6 +250,9 @@ func SearchGitHubMods(ctx context.Context, keyword, mode, sortBy string, page in
 			Archived:    it.Archived,
 		}
 		if !IsDiscoverResultRelevant(sr) {
+			continue
+		}
+		if isMoW && !IsMoWDiscoverResult(sr) {
 			continue
 		}
 		items = append(items, sr)

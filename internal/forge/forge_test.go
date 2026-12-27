@@ -66,8 +66,66 @@ func TestBuildGitHubModQuery(t *testing.T) {
 	if got := BuildGitHubModQuery("", "topic"); got != "topic:railroader-mod OR topic:railroader" {
 		t.Errorf("topic query = %q", got)
 	}
-	if got := BuildGitHubModQuery("whittier", "mow"); got != `railroader ("0.6" OR "MoW" OR "Maintenance of Way") whittier` {
+	if got := BuildGitHubModQuery("", "mow"); got != "railroader mod pushed:>=2026-10-15 archived:false" {
+		t.Errorf("empty mow query = %q", got)
+	}
+	if got := BuildGitHubModQuery("whittier", "mow"); got != "railroader mod whittier pushed:>=2026-10-15 archived:false" {
 		t.Errorf("mow query = %q", got)
+	}
+}
+
+func TestIsMoWDiscoverResult(t *testing.T) {
+	cases := []struct {
+		name string
+		item SearchResult
+		want bool
+	}{
+		{
+			name: "active 0.6 mod",
+			item: SearchResult{FullName: "jamesplotts/conductor", Description: "Railroader 0.6 mod", PushedAt: "2026-12-27T01:00:00Z"},
+			want: true,
+		},
+		{
+			name: "updated UMM description pushed for 0.6",
+			item: SearchResult{FullName: "PrinceOfPluto/WaypointQueue", Description: "Waypoint queue mod for Railroader using UMM", PushedAt: "2026-11-17T22:35:00Z"},
+			want: true,
+		},
+		{
+			name: "old 2024 mod",
+			item: SearchResult{FullName: "Erabior/RouteManager", Description: "Mod for Railroader", PushedAt: "2024-09-10T12:00:00Z"},
+			want: false,
+		},
+		{
+			name: "old 2025 mod mentioning 0.6 version",
+			item: SearchResult{FullName: "someone/old-mod", Description: "Railroader mod v0.6.1", PushedAt: "2025-08-18T00:00:00Z"},
+			want: false,
+		},
+		{
+			name: "archived repo",
+			item: SearchResult{FullName: "someone/archived-mod", Description: "Railroader 0.6 mod", PushedAt: "2026-12-01T00:00:00Z", Archived: true},
+			want: false,
+		},
+		{
+			name: "defunct mod",
+			item: SearchResult{FullName: "SilviaS152002/DifferentTrucks", Description: "Defunct railroader mod", PushedAt: "2026-11-01T00:00:00Z"},
+			want: false,
+		},
+		{
+			name: "legacy railloader-only mod",
+			item: SearchResult{FullName: "someone/old-loader-mod", Description: "Railroader mod for Railloader and StrangeCustoms", PushedAt: "2026-11-05T00:00:00Z"},
+			want: false,
+		},
+		{
+			name: "migrated railloader to 0.6 mod",
+			item: SearchResult{FullName: "someone/migrated-mod", Description: "Railroader 0.6 mod (migrated from Railloader)", PushedAt: "2026-12-05T00:00:00Z"},
+			want: true,
+		},
+	}
+
+	for _, tc := range cases {
+		if got := IsMoWDiscoverResult(tc.item); got != tc.want {
+			t.Errorf("%s (%s): got %v, want %v", tc.name, tc.item.FullName, got, tc.want)
+		}
 	}
 }
 

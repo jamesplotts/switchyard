@@ -944,9 +944,10 @@ func (m *Manager) DiscoverGitHub(ctx context.Context, query, mode, sortBy string
 	token := m.store.Settings().GitHubToken
 	resp, err := forge.SearchGitHubMods(ctx, query, mode, sortBy, page, token)
 
-	// In default ("all") mode on page 1, also merge matching railroadermods.com catalog entries
-	// so curated mods whose GitHub repo lacks a description/topic (like Quick Tab) are always found.
-	if (normMode == "" || normMode == "all") && page == 1 {
+	// In "all" and "mow" modes on page 1, also merge matching railroadermods.com catalog entries
+	// (all curated railroadermods.com mods target 0.6 / MoW) so mods whose GitHub repo lacks a
+	// description/topic (like Quick Tab) are always found.
+	if (normMode == "" || normMode == "all" || normMode == "mow") && page == 1 {
 		siteItems := SearchSiteCatalog(ctx, query)
 		if err != nil {
 			if len(siteItems) > 0 {
