@@ -24,12 +24,14 @@ import (
 )
 
 const (
-	siteNewsKeep   = 7 * 24 * time.Hour
-	siteCatalogURL = "https://railroadermods.com/mods.json"
-	siteModPage    = "https://railroadermods.com/mod/"
+	siteNewsKeep = 7 * 24 * time.Hour
+	siteModPage  = "https://railroadermods.com/mod/"
 )
 
-var siteHintURL = "https://railroadermods.com/api/v1/mods/"
+var (
+	siteCatalogURL = "https://railroadermods.com/mods.json"
+	siteHintURL    = "https://railroadermods.com/api/v1/mods/"
+)
 
 // SiteNews is the result of the last railroadermods.com check.
 type SiteNews struct {
@@ -449,6 +451,10 @@ func SearchSiteCatalog(ctx context.Context, query string) []forge.SearchResult {
 }
 
 func siteRepoKey(u string) string {
+	u = strings.TrimSpace(u)
+	if ref, err := forge.ParseRepoURL(u, ""); err == nil && ref.CanonicalURL != "" {
+		u = ref.CanonicalURL
+	}
 	u = strings.ToLower(strings.TrimSpace(u))
 	u = strings.TrimSuffix(strings.TrimSuffix(u, "/"), ".git")
 	u = strings.TrimPrefix(strings.TrimPrefix(u, "https://"), "http://")
@@ -464,16 +470,27 @@ func siteZipFor(ctx context.Context, repoURL, version string) string {
 	if repoURL == "" || version == "" {
 		return ""
 	}
+	key := siteRepoKey(repoURL)
+	want := normVersion(version)
+
 	siteZips.mu.Lock()
 	stale := siteZips.byRepo == nil || time.Since(siteZips.at) > 10*time.Minute
+	// If this repo is known to railroadermods.com, its cached version is behind what we're
+	// about to install, and we haven't refreshed in the last 15s, refresh once now so a
+	// freshly-synced release (e.g. triggered by /release-hint) is picked up from the site.
+	if !stale {
+		if z, ok := siteZips.byRepo[key]; ok && z.version != want && time.Since(siteZips.at) > 15*time.Second {
+			stale = true
+		}
+	}
 	siteZips.mu.Unlock()
-	if stale {
+	if stale && ctx != nil {
 		_, _ = fetchSiteCatalog(ctx)
 	}
 	siteZips.mu.Lock()
 	defer siteZips.mu.Unlock()
-	z, ok := siteZips.byRepo[siteRepoKey(repoURL)]
-	if !ok || z.url == "" || z.version != normVersion(version) {
+	z, ok := siteZips.byRepo[key]
+	if !ok || z.url == "" || z.version != want {
 		return ""
 	}
 	return z.url

@@ -782,7 +782,11 @@ func (m *Manager) InstallOrUpdate(ctx context.Context, id string) (*ModView, err
 	if rel.Asset != nil {
 		dlURL = rel.Asset.DownloadURL
 		assetName = rel.Asset.Name
-		if site := siteZipFor(ctx, mod.RepoURL, rel.Version); site != "" {
+		repoForSite := rel.Repo.CanonicalURL
+		if repoForSite == "" {
+			repoForSite = mod.RepoURL
+		}
+		if site := siteZipFor(ctx, repoForSite, rel.Version); site != "" {
 			fallbackURL, dlURL = dlURL, site
 		}
 	}

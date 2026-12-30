@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,6 +13,15 @@ import (
 func TestSiteZipMatching(t *testing.T) {
 	if siteRepoKey("https://github.com/JamesPlotts/Cruisin.git/") != siteRepoKey("http://www.github.com/jamesplotts/cruisin") {
 		t.Fatal("repo URLs should match regardless of case, scheme, www, .git and trailing slash")
+	}
+	if siteRepoKey("jamesplotts/cruisin") != siteRepoKey("https://github.com/jamesplotts/cruisin") {
+		t.Fatal("shorthand owner/repo should match canonical GitHub URL")
+	}
+	if siteRepoKey("git@github.com:jamesplotts/cruisin.git") != siteRepoKey("https://github.com/jamesplotts/cruisin") {
+		t.Fatal("SSH git URL should match canonical GitHub URL")
+	}
+	if siteRepoKey("https://github.com/jamesplotts/cruisin/releases/tag/v0.2.8") != siteRepoKey("https://github.com/jamesplotts/cruisin") {
+		t.Fatal("release URL should match canonical GitHub URL")
 	}
 	if normVersion("v0.2.8") != normVersion("0.2.8") {
 		t.Fatal("v prefix should not matter")
@@ -28,6 +38,36 @@ func TestSiteZipMatching(t *testing.T) {
 	}
 	if got := siteZipFor(nil, "https://github.com/jamesplotts/cruisin", "v0.2.9"); got != "" {
 		t.Fatal("a different version must not use the site copy")
+	}
+}
+
+func TestSiteZipRefreshesWhenCachedVersionBehind(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"slug":"cruisin","title":"Cruisin","repo":"https://github.com/jamesplotts/cruisin","version":"v0.2.9","zipUrl":"https://railroadermods.com/api/v1/download/400"}]`))
+	}))
+	defer srv.Close()
+
+	prev := siteCatalogURL
+	siteCatalogURL = srv.URL
+	defer func() { siteCatalogURL = prev }()
+
+	// Seed stale cache with old version from 30 seconds ago (well under 10m TTL, > 15s cooldown).
+	siteZips.mu.Lock()
+	siteZips.byRepo = map[string]siteZip{
+		siteRepoKey("https://github.com/jamesplotts/cruisin"): {slug: "cruisin", version: "0.2.8", url: "https://railroadermods.com/api/v1/download/330"},
+	}
+	siteZips.at = time.Now().Add(-30 * time.Second)
+	siteZips.mu.Unlock()
+
+	got := siteZipFor(context.Background(), "jamesplotts/cruisin", "v0.2.9")
+	if got != "https://railroadermods.com/api/v1/download/400" {
+		t.Fatalf("expected refreshed site download URL, got %q (hits=%d)", got, hits)
+	}
+	if hits != 1 {
+		t.Fatalf("expected exactly 1 catalog refresh, got %d", hits)
 	}
 }
 
