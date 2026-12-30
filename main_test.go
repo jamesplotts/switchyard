@@ -169,8 +169,8 @@ func TestIsSwitchyardRunning(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer healthSrv.Close()
-	if !isSwitchyardRunning(healthSrv.URL) {
-		t.Fatal("expected /api/health server to be detected as running Switchyard")
+	if ok, ver := runningSwitchyardInfo(healthSrv.URL); !ok || ver != "0.7.7" {
+		t.Fatalf("expected (/api/health) ok=true ver=0.7.7, got ok=%v ver=%q", ok, ver)
 	}
 
 	legacySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -182,8 +182,8 @@ func TestIsSwitchyardRunning(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer legacySrv.Close()
-	if !isSwitchyardRunning(legacySrv.URL) {
-		t.Fatal("expected legacy /api/bootstrap server to be detected as running Switchyard")
+	if ok, ver := runningSwitchyardInfo(legacySrv.URL); !ok || ver != "0.7.0" {
+		t.Fatalf("expected (/api/bootstrap) ok=true ver=0.7.0, got ok=%v ver=%q", ok, ver)
 	}
 
 	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

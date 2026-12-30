@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -23,11 +24,12 @@ import (
 	"switchyard/internal/appinstall"
 	"switchyard/internal/config"
 	"switchyard/internal/manager"
+	"switchyard/internal/modinfo"
 	"switchyard/internal/procutil"
 	"switchyard/internal/server"
 )
 
-var version = "0.7.7"
+var version = "0.7.8"
 
 func main() {
 	manager.CleanupOldSelfUpdate()
@@ -93,10 +95,15 @@ func main() {
 		}
 	}
 
+	resolvedDataDir := strings.TrimSpace(*dataDirFlag)
+	if resolvedDataDir == "" {
+		resolvedDataDir = config.DefaultDataDir()
+	}
+
 	// Headless CLI commands: if Switchyard is already running, forward over localhost
 	// so the live daemon updates its in-memory state, saves cleanly, and notifies the UI.
 	if *cliAdd != "" {
-		if runningURL := findRunningSwitchyard(*portFlag, *modsDirFlag); runningURL != "" {
+		if runningURL, _ := findRunningSwitchyard(*portFlag, resolvedDataDir, *modsDirFlag); runningURL != "" {
 			v, err := cliAddViaRunning(runningURL, *cliAdd, *cliInstall)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -109,7 +116,7 @@ func main() {
 	}
 
 	if *cliCheck || *cliUpdateAll {
-		if runningURL := findRunningSwitchyard(*portFlag, *modsDirFlag); runningURL != "" {
+		if runningURL, _ := findRunningSwitchyard(*portFlag, resolvedDataDir, *modsDirFlag); runningURL != "" {
 			if err := cliCheckAndUpdateViaRunning(runningURL, *cliUpdateAll); err != nil {
 				fmt.Fprintf(os.Stderr, "error: %v\n", err)
 				os.Exit(1)
@@ -118,19 +125,59 @@ func main() {
 		}
 	}
 
-	// If launched interactively (or via switchyard:// URI) while already running, just open the UI.
-	if *cliAdd == "" && !*cliCheck && !*cliUpdateAll {
-		if existingURL := findRunningSwitchyard(*portFlag, *modsDirFlag); existingURL != "" {
-			target := existingURL + initialPath
-			if !*noBrowser {
-				_ = openBrowser(target)
+	// Interactive (or switchyard:// URI) launch: enforce single-instance per data directory.
+	// If an older Switchyard is running in the background, cleanly shut it down and take over;
+	// if the same or newer version is already running, open its browser tab and exit.
+	isServerMode := *cliAdd == "" && !*cliCheck && !*cliUpdateAll
+	var instanceLock *procutil.InstanceLock
+	if isServerMode {
+		if existingURL, existingVer := findRunningSwitchyard(*portFlag, resolvedDataDir, *modsDirFlag); existingURL != "" {
+			if existingVer != "" && modinfo.CompareVersions(existingVer, version) < 0 {
+				fmt.Printf("Replacing older running Switchyard v%s at %s with v%s...\n", existingVer, existingURL, version)
+				requestShutdownAndWait(existingURL, 4*time.Second)
+			} else {
+				target := existingURL + initialPath
+				if !*noBrowser {
+					_ = openBrowser(target)
+				}
+				fmt.Printf("Switchyard is already running at %s\n", existingURL)
+				return
 			}
-			fmt.Printf("Switchyard is already running at %s\n", existingURL)
+		}
+
+		// Acquire OS-enforced exclusive lock in dataDir so two Switchyard processes can never
+		// run simultaneously against the same state.json.
+		lockPath := filepath.Join(resolvedDataDir, "instance.lock")
+		var lockErr error
+		for i := 0; i < 20; i++ {
+			instanceLock, lockErr = procutil.AcquireInstanceLock(lockPath)
+			if lockErr == nil {
+				break
+			}
+			if !errors.Is(lockErr, procutil.ErrAlreadyLocked) {
+				break
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		if errors.Is(lockErr, procutil.ErrAlreadyLocked) {
+			if existingURL, _ := findRunningSwitchyard(*portFlag, resolvedDataDir, *modsDirFlag); existingURL != "" {
+				if !*noBrowser {
+					_ = openBrowser(existingURL + initialPath)
+				}
+				fmt.Printf("Switchyard is already running at %s\n", existingURL)
+				return
+			}
+			fmt.Fprintf(os.Stderr, "switchyard: another Switchyard instance is already running for %s\n", resolvedDataDir)
 			return
 		}
+		defer func() {
+			if instanceLock != nil {
+				instanceLock.Release()
+			}
+		}()
 	}
 
-	store, err := config.OpenStore(*dataDirFlag, *modsDirFlag)
+	store, err := config.OpenStore(resolvedDataDir, *modsDirFlag)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "switchyard: failed to initialize store: %v\n", err)
 		os.Exit(1)
@@ -246,13 +293,18 @@ func main() {
 	mgr.StartWatchFolder(linkCtx)
 	mgr.StartSelfUpdateCheck(linkCtx, version)
 	portFile := writePortFile(store.Settings().ModsDir, actualPort)
-	removePortFile := func() {
+	instanceFile := writeInstanceFile(store.DataDir(), actualPort)
+	removeRuntimeFiles := func() {
 		if portFile != "" {
 			_ = os.Remove(portFile)
 			portFile = ""
 		}
+		if instanceFile != "" {
+			_ = os.Remove(instanceFile)
+			instanceFile = ""
+		}
 	}
-	defer removePortFile()
+	defer removeRuntimeFiles()
 
 	fmt.Printf("Switchyard v%s running at %s\n", version, baseURL)
 	fmt.Printf("Railroader Mods Dir: %s\n", emptyDash(store.Settings().ModsDir))
@@ -274,7 +326,7 @@ func main() {
 	}
 
 	stopLink()
-	removePortFile()
+	removeRuntimeFiles()
 
 	// Short graceful drain, then force-close open SSE connections so the port
 	// is released immediately before the updated binary binds it.
@@ -282,6 +334,12 @@ func main() {
 	defer cancel()
 	_ = srv.Shutdown(ctx)
 	_ = srv.Close()
+
+	// Release single-instance lock before launching the updated replacement binary.
+	if instanceLock != nil {
+		instanceLock.Release()
+		instanceLock = nil
+	}
 
 	if shouldRestart {
 		if err := relaunchSelf(selfExePath, actualPort, *modsDirFlag, *dataDirFlag); err != nil {
@@ -346,8 +404,14 @@ func emptyDash(s string) string {
 }
 
 func isSwitchyardRunning(baseURL string) bool {
-	// Prefer lightweight /api/health (zero disk I/O), falling back to /api/bootstrap
-	// for older Switchyard instances that don't expose /api/health yet.
+	ok, _ := runningSwitchyardInfo(baseURL)
+	return ok
+}
+
+// runningSwitchyardInfo probes baseURL and returns (true, version) if a live Switchyard
+// instance is responding there. Prefers lightweight /api/health (zero disk I/O), falling
+// back to /api/bootstrap for older Switchyard versions.
+func runningSwitchyardInfo(baseURL string) (bool, string) {
 	c := &http.Client{Timeout: 1500 * time.Millisecond}
 	resp, err := c.Get(baseURL + "/api/health")
 	if err == nil {
@@ -355,42 +419,71 @@ func isSwitchyardRunning(baseURL string) bool {
 		resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {
 			var h struct {
-				App string `json:"app"`
+				App     string `json:"app"`
+				Version string `json:"version"`
 			}
 			if json.Unmarshal(body, &h) == nil && h.App == "switchyard" {
-				return true
+				return true, strings.TrimSpace(h.Version)
 			}
 		}
 		if resp.StatusCode != http.StatusNotFound {
-			return false
+			return false, ""
 		}
 	}
 
 	cLegacy := &http.Client{Timeout: 2500 * time.Millisecond}
 	resp, err = cLegacy.Get(baseURL + "/api/bootstrap")
 	if err != nil {
-		return false
+		return false, ""
 	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	if resp.StatusCode != http.StatusOK {
+		return false, ""
+	}
+	var b struct {
+		Version string `json:"version"`
+	}
+	_ = json.Unmarshal(body, &b)
+	return true, strings.TrimSpace(b.Version)
 }
 
-// findRunningSwitchyard checks the target port and <Railroader>/switchyard.json
-// to locate an already-running Switchyard instance on localhost.
-func findRunningSwitchyard(portFlag int, modsDir string) string {
-	var candidates []string
-	if portFlag > 0 {
-		candidates = append(candidates, fmt.Sprintf("http://127.0.0.1:%d", portFlag))
-	}
-	if p := readRunningPortFile(modsDir); p > 0 && p != portFlag {
-		candidates = append(candidates, fmt.Sprintf("http://127.0.0.1:%d", p))
-	}
-	for _, u := range candidates {
-		if isSwitchyardRunning(u) {
-			return u
+func requestShutdownAndWait(baseURL string, maxWait time.Duration) {
+	_, _, _ = doRunningAPI("POST", baseURL+"/api/shutdown", map[string]any{}, 2*time.Second)
+	deadline := time.Now().Add(maxWait)
+	for time.Now().Before(deadline) {
+		time.Sleep(150 * time.Millisecond)
+		if !isSwitchyardRunning(baseURL) {
+			return
 		}
 	}
-	return ""
+}
+
+// findRunningSwitchyard checks <dataDir>/instance.json, the target port, and
+// <Railroader>/switchyard.json to locate an already-running Switchyard instance on localhost.
+func findRunningSwitchyard(portFlag int, dataDir, modsDir string) (string, string) {
+	seen := map[int]bool{}
+	var candidates []string
+	addPort := func(p int) {
+		if p <= 0 || p >= 65536 || seen[p] {
+			return
+		}
+		seen[p] = true
+		candidates = append(candidates, fmt.Sprintf("http://127.0.0.1:%d", p))
+	}
+
+	if dataDir != "" {
+		addPort(readPortJSONFile(filepath.Join(dataDir, "instance.json")))
+	}
+	addPort(portFlag)
+	addPort(readRunningPortFile(modsDir))
+
+	for _, u := range candidates {
+		if ok, ver := runningSwitchyardInfo(u); ok {
+			return u, ver
+		}
+	}
+	return "", ""
 }
 
 func readRunningPortFile(modsDir string) int {
@@ -401,7 +494,10 @@ func readRunningPortFile(modsDir string) int {
 	if dir == "" {
 		return 0
 	}
-	path := filepath.Join(filepath.Dir(filepath.Clean(dir)), "switchyard.json")
+	return readPortJSONFile(filepath.Join(filepath.Dir(filepath.Clean(dir)), "switchyard.json"))
+}
+
+func readPortJSONFile(path string) int {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return 0
@@ -416,6 +512,18 @@ func readRunningPortFile(modsDir string) int {
 		return 0
 	}
 	return info.Port
+}
+
+func writeInstanceFile(dataDir string, port int) string {
+	if strings.TrimSpace(dataDir) == "" {
+		return ""
+	}
+	path := filepath.Join(dataDir, "instance.json")
+	body := fmt.Sprintf("{\"port\": %d, \"version\": %q, \"pid\": %d}\n", port, version, os.Getpid())
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		return ""
+	}
+	return path
 }
 
 // parseSwitchyardURI converts a switchyard:// URI into a local web UI query path.
