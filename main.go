@@ -27,7 +27,7 @@ import (
 	"switchyard/internal/server"
 )
 
-var version = "0.7.6"
+var version = "0.7.7"
 
 func main() {
 	manager.CleanupOldSelfUpdate()
@@ -346,8 +346,28 @@ func emptyDash(s string) string {
 }
 
 func isSwitchyardRunning(baseURL string) bool {
-	c := &http.Client{Timeout: 400 * time.Millisecond}
-	resp, err := c.Get(baseURL + "/api/bootstrap")
+	// Prefer lightweight /api/health (zero disk I/O), falling back to /api/bootstrap
+	// for older Switchyard instances that don't expose /api/health yet.
+	c := &http.Client{Timeout: 1500 * time.Millisecond}
+	resp, err := c.Get(baseURL + "/api/health")
+	if err == nil {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			var h struct {
+				App string `json:"app"`
+			}
+			if json.Unmarshal(body, &h) == nil && h.App == "switchyard" {
+				return true
+			}
+		}
+		if resp.StatusCode != http.StatusNotFound {
+			return false
+		}
+	}
+
+	cLegacy := &http.Client{Timeout: 2500 * time.Millisecond}
+	resp, err = cLegacy.Get(baseURL + "/api/bootstrap")
 	if err != nil {
 		return false
 	}
@@ -554,7 +574,7 @@ func normCLIURL(u string) string {
 }
 
 func cliCheckAndUpdateViaRunning(baseURL string, updateAll bool) error {
-	status, data, err := doRunningAPI("POST", baseURL+"/api/mods/check", map[string]any{}, 5*time.Minute)
+	status, data, err := doRunningAPI("POST", baseURL+"/api/mods/check-all", map[string]any{}, 5*time.Minute)
 	if err != nil {
 		return err
 	}

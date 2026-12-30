@@ -159,3 +159,42 @@ func TestRelaunchSelfUsesCapturedPathAfterBinarySwap(t *testing.T) {
 	}
 	t.Fatalf("timed out waiting for relaunched process to write %s", outFile)
 }
+
+func TestIsSwitchyardRunning(t *testing.T) {
+	healthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/health" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "app": "switchyard", "version": "0.7.7"})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer healthSrv.Close()
+	if !isSwitchyardRunning(healthSrv.URL) {
+		t.Fatal("expected /api/health server to be detected as running Switchyard")
+	}
+
+	legacySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/bootstrap" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"version":"0.7.0"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer legacySrv.Close()
+	if !isSwitchyardRunning(legacySrv.URL) {
+		t.Fatal("expected legacy /api/bootstrap server to be detected as running Switchyard")
+	}
+
+	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/health" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "app": "something-else"})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer otherSrv.Close()
+	if isSwitchyardRunning(otherSrv.URL) {
+		t.Fatal("expected non-Switchyard /api/health server not to match")
+	}
+}

@@ -29,7 +29,7 @@ const (
 )
 
 // EnsureProtocolHandler registers the switchyard:// URL protocol for the current user
-// pointing at the running Switchyard binary (or the installed binary in %LOCALAPPDATA%\Switchyard).
+// pointing at the currently running Switchyard binary (never an older stale copy in another folder).
 // Uses direct Win32 registry calls (no elevation, no console window).
 func EnsureProtocolHandler() {
 	exePath, err := os.Executable()
@@ -38,13 +38,6 @@ func EnsureProtocolHandler() {
 	}
 	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
 		exePath = resolved
-	}
-	// Prefer the installed Switchyard.exe if it already exists, unless we are running from it.
-	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
-		installed := filepath.Join(localApp, "Switchyard", "Switchyard.exe")
-		if fileExists(installed) {
-			exePath = installed
-		}
 	}
 	_ = registerProtocolWindows(exePath)
 }

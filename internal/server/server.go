@@ -106,6 +106,7 @@ func isLocalOrigin(origin string) bool {
 }
 
 func (s *Server) routes() {
+	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/bootstrap", s.handleBootstrap)
 	s.mux.HandleFunc("GET /api/mods", s.handleListMods)
 	s.mux.HandleFunc("POST /api/mods/probe", s.handleProbeMod)
@@ -187,6 +188,14 @@ func toSafeSettings(st config.Settings) safeSettings {
 		CheckOnStartup:          st.CheckOnStartup,
 		MaxBackupsPerMod:        st.MaxBackupsPerMod,
 	}
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"app":     "switchyard",
+		"version": s.version,
+	})
 }
 
 func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
