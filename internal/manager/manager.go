@@ -106,14 +106,155 @@ type Manager struct {
 	selfUpd selfUpdateState
 }
 
-// New creates a Manager backed by store.
+// New creates a Manager backed by store and reconciles persisted mod state with Railroader/Mods on disk.
 func New(store *config.Store) *Manager {
-	return &Manager{
+	m := &Manager{
 		store:       store,
 		subscribers: make(map[chan Event]struct{}),
 		logs:        make([]Event, 0, 128),
 		busyID:      make(map[string]bool),
 	}
+	m.ReconcileWithDisk()
+	return m
+}
+
+// ReconcileWithDisk syncs persisted Enabled / InstalledFolder / InstalledVersion fields
+// against what is actually present in Railroader/Mods and disabled staging on disk,
+// healing any drift (e.g. after manual edits or switching between Switchyard copies).
+func (m *Manager) ReconcileWithDisk() {
+	st := m.store.Snapshot()
+	modsDir := strings.TrimSpace(st.Settings.ModsDir)
+	if modsDir == "" {
+		return
+	}
+	info, err := os.Stat(modsDir)
+	if err != nil || !info.IsDir() {
+		return
+	}
+	installed, err := modinfo.ScanModsDir(modsDir)
+	if err != nil {
+		return
+	}
+	byFolder, byID := indexInstalledMods(installed)
+	disabledDir := m.store.DisabledDir()
+	changedAny := false
+	for _, mod := range st.Mods {
+		healed := reconcileModWithDisk(mod, st.Settings, byFolder, byID, disabledDir, true)
+		if healed.Enabled == mod.Enabled &&
+			healed.InstalledFolder == mod.InstalledFolder &&
+			healed.InstalledVersion == mod.InstalledVersion &&
+			healed.Identifier == mod.Identifier {
+			continue
+		}
+		_, _, err := m.store.UpdateMod(mod.ID, func(cur *config.ModSource) {
+			cur.Enabled = healed.Enabled
+			cur.InstalledFolder = healed.InstalledFolder
+			cur.InstalledVersion = healed.InstalledVersion
+			if cur.Identifier == "" && healed.Identifier != "" {
+				cur.Identifier = healed.Identifier
+			}
+			if len(cur.Dependencies) == 0 && len(healed.Dependencies) > 0 {
+				cur.Dependencies = healed.Dependencies
+			}
+			if len(cur.OptionalDeps) == 0 && len(healed.OptionalDeps) > 0 {
+				cur.OptionalDeps = healed.OptionalDeps
+			}
+			if len(cur.IncompatibleDeps) == 0 && len(healed.IncompatibleDeps) > 0 {
+				cur.IncompatibleDeps = healed.IncompatibleDeps
+			}
+		})
+		if err == nil {
+			changedAny = true
+			stateStr := "enabled"
+			if !healed.Enabled {
+				stateStr = "disabled"
+			} else if healed.InstalledVersion == "" {
+				stateStr = "not installed"
+			}
+			label := mod.Name
+			if label == "" {
+				label = healed.InstalledFolder
+			}
+			m.logEvent("info", mod.ID, fmt.Sprintf("Synced %s with Railroader/Mods on disk (%s %s).", label, stateStr, healed.InstalledVersion))
+		}
+	}
+	if changedAny {
+		m.notifyChanged("")
+	}
+}
+
+func indexInstalledMods(installed []modinfo.InstalledMod) (map[string]modinfo.InstalledMod, map[string]modinfo.InstalledMod) {
+	byFolder := make(map[string]modinfo.InstalledMod, len(installed))
+	byID := make(map[string]modinfo.InstalledMod, len(installed))
+	for _, im := range installed {
+		byFolder[strings.ToLower(im.FolderName)] = im
+		if id := strings.ToLower(im.Info.EffectiveID()); id != "" {
+			byID[id] = im
+		}
+	}
+	return byFolder, byID
+}
+
+func reconcileModWithDisk(
+	mod config.ModSource,
+	settings config.Settings,
+	byFolder map[string]modinfo.InstalledMod,
+	byID map[string]modinfo.InstalledMod,
+	disabledDir string,
+	modsDirExists bool,
+) config.ModSource {
+	// Match the live folder in Railroader/Mods by folder name first, then by mod identifier.
+	var (
+		im    modinfo.InstalledMod
+		found bool
+	)
+	if mod.InstalledFolder != "" {
+		im, found = byFolder[strings.ToLower(mod.InstalledFolder)]
+	}
+	if !found && mod.Identifier != "" {
+		im, found = byID[strings.ToLower(mod.Identifier)]
+	}
+	if found {
+		mod.Enabled = true
+		mod.InstalledFolder = im.FolderName
+		diskVer := strings.TrimSpace(im.Info.Version)
+		if diskVer != "" && !strings.Contains(diskVer, "__VERSION__") {
+			if mod.InstalledVersion == "" || (mod.Channel != forge.ChannelBranch && modinfo.CompareVersions(diskVer, mod.InstalledVersion) != 0) {
+				mod.InstalledVersion = diskVer
+			}
+		}
+		if mod.Identifier == "" && im.Info.EffectiveID() != "" {
+			mod.Identifier = im.Info.EffectiveID()
+		}
+		if len(mod.Dependencies) == 0 && len(im.Info.Dependencies.Required) > 0 {
+			mod.Dependencies = im.Info.Dependencies.Required
+		}
+		if len(mod.OptionalDeps) == 0 && len(im.Info.Dependencies.Optional) > 0 {
+			mod.OptionalDeps = im.Info.Dependencies.Optional
+		}
+		if len(mod.IncompatibleDeps) == 0 && len(im.Info.Dependencies.Incompatible) > 0 {
+			mod.IncompatibleDeps = im.Info.Dependencies.Incompatible
+		}
+		return mod
+	}
+
+	// Not found in Railroader/Mods: check disabled staging if we know the folder.
+	if mod.InstalledFolder != "" && settings.ModsDir != "" && modsDirExists {
+		disabledPath := filepath.Join(disabledDir, mod.ID, mod.InstalledFolder)
+		if _, err := os.Stat(disabledPath); err == nil {
+			mod.Enabled = false
+			if info, perr := modinfo.ParseFile(filepath.Join(disabledPath, "Info.json")); perr == nil {
+				diskVer := strings.TrimSpace(info.Version)
+				if diskVer != "" && !strings.Contains(diskVer, "__VERSION__") && mod.InstalledVersion == "" {
+					mod.InstalledVersion = diskVer
+				}
+			}
+		} else {
+			// Mod folder is neither in Mods/ nor in disabled staging.
+			mod.InstalledVersion = ""
+		}
+	}
+	return mod
 }
 
 func (m *Manager) Store() *config.Store {
@@ -220,12 +361,11 @@ func (m *Manager) ListModViews() []ModView {
 }
 
 func (m *Manager) buildViews(st config.State, installed []modinfo.InstalledMod) []ModView {
-	byFolder := make(map[string]modinfo.InstalledMod, len(installed))
-	byID := make(map[string]modinfo.InstalledMod, len(installed))
-	for _, im := range installed {
-		byFolder[strings.ToLower(im.FolderName)] = im
-		if id := strings.ToLower(im.Info.EffectiveID()); id != "" {
-			byID[id] = im
+	byFolder, byID := indexInstalledMods(installed)
+	modsDirExists := false
+	if d := strings.TrimSpace(st.Settings.ModsDir); d != "" {
+		if info, err := os.Stat(d); err == nil && info.IsDir() {
+			modsDirExists = true
 		}
 	}
 	regByID := make(map[string]config.ModSource, len(st.Mods))
@@ -237,7 +377,7 @@ func (m *Manager) buildViews(st config.State, installed []modinfo.InstalledMod) 
 
 	views := make([]ModView, 0, len(st.Mods))
 	for _, mod := range st.Mods {
-		views = append(views, m.buildOneView(mod, st.Settings, installed, byFolder, byID, regByID))
+		views = append(views, m.buildOneView(mod, st.Settings, installed, byFolder, byID, regByID, modsDirExists))
 	}
 	return views
 }
@@ -249,6 +389,7 @@ func (m *Manager) buildOneView(
 	byFolder map[string]modinfo.InstalledMod,
 	byID map[string]modinfo.InstalledMod,
 	regByID map[string]config.ModSource,
+	modsDirExists bool,
 ) ModView {
 	isLocal := mod.Provider == forge.ProviderLocal || strings.TrimSpace(mod.RepoURL) == ""
 	var ref forge.RepoRef
@@ -269,43 +410,8 @@ func (m *Manager) buildOneView(
 		}
 	}
 
-	// Sync live disk presence so manually deleted or updated folders are accurately reflected.
-	if mod.InstalledFolder != "" {
-		if mod.Enabled {
-			if im, ok := byFolder[strings.ToLower(mod.InstalledFolder)]; ok {
-				if im.Info.Version != "" && !strings.Contains(im.Info.Version, "__VERSION__") && mod.InstalledVersion == "" {
-					mod.InstalledVersion = im.Info.Version
-				}
-				if mod.Identifier == "" && im.Info.EffectiveID() != "" {
-					mod.Identifier = im.Info.EffectiveID()
-				}
-				if len(mod.Dependencies) == 0 && len(im.Info.Dependencies.Required) > 0 {
-					mod.Dependencies = im.Info.Dependencies.Required
-				}
-				if len(mod.OptionalDeps) == 0 && len(im.Info.Dependencies.Optional) > 0 {
-					mod.OptionalDeps = im.Info.Dependencies.Optional
-				}
-				if len(mod.IncompatibleDeps) == 0 && len(im.Info.Dependencies.Incompatible) > 0 {
-					mod.IncompatibleDeps = im.Info.Dependencies.Incompatible
-				}
-			} else if settings.ModsDir != "" {
-				// Folder disappeared from ModsDir — check if it's in disabled staging.
-				disabledPath := filepath.Join(m.store.DisabledDir(), mod.ID, mod.InstalledFolder)
-				if _, err := os.Stat(disabledPath); err == nil {
-					mod.Enabled = false
-				} else {
-					// Mod folder was manually removed from disk.
-					mod.InstalledVersion = ""
-				}
-			}
-		}
-	} else if mod.Identifier != "" {
-		if im, ok := byID[strings.ToLower(mod.Identifier)]; ok {
-			mod.InstalledFolder = im.FolderName
-			mod.InstalledVersion = im.Info.Version
-			mod.Enabled = true
-		}
-	}
+	// Sync live disk presence so manually moved, enabled, updated, or deleted folders are always reflected.
+	mod = reconcileModWithDisk(mod, settings, byFolder, byID, m.store.DisabledDir(), modsDirExists)
 
 	displayName := mod.CustomName
 	if displayName == "" {
@@ -574,15 +680,14 @@ func (m *Manager) GetModView(id string) (*ModView, error) {
 		return nil, fmt.Errorf("mod %q not found", id)
 	}
 	installed, _ := modinfo.ScanModsDir(st.Settings.ModsDir)
-	byFolder := make(map[string]modinfo.InstalledMod, len(installed))
-	byID := make(map[string]modinfo.InstalledMod, len(installed))
-	for _, im := range installed {
-		byFolder[strings.ToLower(im.FolderName)] = im
-		if mid := strings.ToLower(im.Info.EffectiveID()); mid != "" {
-			byID[mid] = im
+	byFolder, byID := indexInstalledMods(installed)
+	modsDirExists := false
+	if d := strings.TrimSpace(st.Settings.ModsDir); d != "" {
+		if info, err := os.Stat(d); err == nil && info.IsDir() {
+			modsDirExists = true
 		}
 	}
-	v := m.buildOneView(*target, st.Settings, installed, byFolder, byID, regByID)
+	v := m.buildOneView(*target, st.Settings, installed, byFolder, byID, regByID, modsDirExists)
 	return &v, nil
 }
 
@@ -670,6 +775,7 @@ func (m *Manager) checkOne(ctx context.Context, id string, hintSite bool) (*ModV
 
 // CheckAll checks all registered Git repositories concurrently (bounded worker pool).
 func (m *Manager) CheckAll(ctx context.Context) []ModView {
+	m.ReconcileWithDisk()
 	// railroadermods.com is read alongside the repositories; see site.go.
 	siteDone := make(chan struct{})
 	go func() {
