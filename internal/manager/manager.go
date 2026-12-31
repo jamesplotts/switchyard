@@ -38,6 +38,8 @@ type ModView struct {
 	RepoDisplayPath      string                   `json:"repoDisplayPath"`
 	RepoCanonicalURL     string                   `json:"repoCanonicalUrl"`
 	ResolvedProvider     string                   `json:"resolvedProvider"`
+	SiteSlug             string                   `json:"siteSlug,omitempty"`
+	SiteURL              string                   `json:"siteUrl,omitempty"`
 	InstallPath          string                   `json:"installPath,omitempty"`
 	DependenciesStatus   []modinfo.DepStatus      `json:"dependenciesStatus,omitempty"`
 	OptionalDepsStatus   []modinfo.DepStatus      `json:"optionalDepsStatus,omitempty"`
@@ -490,6 +492,7 @@ func (m *Manager) buildOneView(
 	}
 
 	backups, _ := installer.ListBackups(m.store.BackupsDir(), mod.ID)
+	siteSlug, siteURL := sitePageFor(canonicalURL, mod.Identifier)
 
 	return ModView{
 		ModSource:            mod,
@@ -499,6 +502,8 @@ func (m *Manager) buildOneView(
 		RepoDisplayPath:      displayPath,
 		RepoCanonicalURL:     canonicalURL,
 		ResolvedProvider:     resolvedProv,
+		SiteSlug:             siteSlug,
+		SiteURL:              siteURL,
 		InstallPath:          installPath,
 		DependenciesStatus:   depsStatus,
 		OptionalDepsStatus:   optStatus,

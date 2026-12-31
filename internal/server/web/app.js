@@ -453,6 +453,10 @@
              <span>${esc(m.repoDisplayPath)}</span>
            </a>`;
 
+      const rateChipHtml = m.siteUrl
+        ? `<a class="rate-chip" href="${esc(m.siteUrl)}#ratings" target="_blank" rel="noopener" title="Rate this mod on railroadermods.com">★ Rate Mod</a>`
+        : '';
+
       const rightExtraBtn = isLocal
         ? `<button class="btn btn-subtle btn-sm" data-find-local="${esc(m.identifier || m.displayName)}" title="Search GitHub for this mod">⌕</button>`
         : `<button class="btn btn-subtle btn-sm" data-act="check" data-id="${esc(m.id)}" title="Check for updates now">↻</button>`;
@@ -475,6 +479,7 @@
             </div>
             <div class="mod-sub-row">
               ${repoChipHtml}
+              ${rateChipHtml}
               ${m.author ? `<span>by ${esc(m.author)}</span>` : ''}
               ${m.installedFolder ? `<span class="mono muted">Mods/${esc(m.installedFolder)}</span>` : ''}
             </div>
@@ -708,15 +713,20 @@
       : '<div class="muted small">No backups yet. Switchyard automatically snapshots the previous version whenever you update a mod.</div>';
 
     const isLocal = m.resolvedProvider === 'local';
+    const rateBtn = m.siteUrl
+      ? `<a class="btn btn-secondary btn-sm" href="${esc(m.siteUrl)}#ratings" target="_blank" rel="noopener" title="Rate this mod on railroadermods.com">★ Rate Mod</a>`
+      : '';
     const topActionRow = isLocal
       ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
            <button class="btn btn-secondary btn-sm" data-find-dep="${esc(m.identifier || m.displayName)}">⌕ Find on GitHub</button>
+           ${rateBtn}
            ${m.installPath ? `<button class="btn btn-subtle btn-sm" data-open-path="${esc(m.installPath)}">📂 Open Folder</button>` : ''}
          </div>`
       : `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
            <button class="btn btn-primary btn-sm" data-act="install" data-id="${esc(m.id)}">${m.hasUpdate ? '⬆ Update to ' + esc(m.latestVersion) : m.installedVersion ? '↻ Reinstall Latest' : '⬇ Install ' + esc(m.latestVersion || '')}</button>
            <a class="btn btn-secondary btn-sm" href="${esc(m.repoCanonicalUrl)}" target="_blank" rel="noopener">↗ Open Repo</a>
            ${m.latestReleaseUrl ? `<a class="btn btn-secondary btn-sm" href="${esc(m.latestReleaseUrl)}" target="_blank" rel="noopener">↗ Release Page</a>` : ''}
+           ${rateBtn}
            ${m.installPath ? `<button class="btn btn-subtle btn-sm" data-open-path="${esc(m.installPath)}">📂 Open Folder</button>` : ''}
          </div>`;
 

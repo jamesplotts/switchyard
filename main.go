@@ -29,7 +29,7 @@ import (
 	"switchyard/internal/server"
 )
 
-var version = "0.7.9"
+var version = "0.7.10"
 
 func main() {
 	manager.CleanupOldSelfUpdate()
@@ -292,6 +292,7 @@ func main() {
 	mgr.StartGameLink(linkCtx, openBrowser, desktopNotify)
 	mgr.StartWatchFolder(linkCtx)
 	mgr.StartSelfUpdateCheck(linkCtx, version)
+	mgr.StartSiteCatalogWarmup(linkCtx)
 	portFile := writePortFile(store.Settings().ModsDir, actualPort)
 	instanceFile := writeInstanceFile(store.DataDir(), actualPort)
 	removeRuntimeFiles := func() {

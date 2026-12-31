@@ -128,3 +128,40 @@ func TestSiteReleaseHintSelectionAndSend(t *testing.T) {
 		t.Fatalf("unexpected hint request: %s %s", gotMethod, gotPath)
 	}
 }
+
+func TestSitePageForLookup(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[
+			{"slug":"cruisin","identifier":"JamesPlotts.Cruisin","title":"Cruisin","repo":"https://github.com/jamesplotts/cruisin","version":"0.2.9"},
+			{"slug":"local-only","identifier":"Someone.LocalPack","title":"Local Pack","repo":"","version":"1.0.0"}
+		]`))
+	}))
+	defer srv.Close()
+
+	prev := siteCatalogURL
+	siteCatalogURL = srv.URL
+	defer func() { siteCatalogURL = prev }()
+
+	if _, err := fetchSiteCatalog(context.Background()); err != nil {
+		t.Fatalf("fetchSiteCatalog failed: %v", err)
+	}
+
+	// Match by repo URL (including shorthand/case variations).
+	slug, pageURL := sitePageFor("JamesPlotts/Cruisin", "")
+	if slug != "cruisin" || pageURL != "https://railroadermods.com/mod/cruisin" {
+		t.Fatalf("by repo: got (%q, %q)", slug, pageURL)
+	}
+
+	// Match by mod identifier when no repo URL is linked (e.g. local mod from site zip).
+	slug, pageURL = sitePageFor("", "someone.localpack")
+	if slug != "local-only" || pageURL != "https://railroadermods.com/mod/local-only" {
+		t.Fatalf("by identifier: got (%q, %q)", slug, pageURL)
+	}
+
+	// Unlisted mod returns empty.
+	slug, pageURL = sitePageFor("https://github.com/other/unlisted", "Other.Unlisted")
+	if slug != "" || pageURL != "" {
+		t.Fatalf("unlisted mod should return empty, got (%q, %q)", slug, pageURL)
+	}
+}

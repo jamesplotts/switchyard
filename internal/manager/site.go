@@ -235,6 +235,7 @@ func fetchSiteCatalog(ctx context.Context) ([]config.SiteMod, error) {
 	}
 	zips := map[string]siteZip{}
 	bySlug := map[string]config.SiteMod{}
+	byID := map[string]config.SiteMod{}
 	out := make([]config.SiteMod, 0, len(raw))
 	for _, r := range raw {
 		slug := strings.TrimSpace(r.Slug)
@@ -257,10 +258,13 @@ func fetchSiteCatalog(ctx context.Context) ([]config.SiteMod, error) {
 			URL: siteModPage + slug,
 		}
 		bySlug[strings.ToLower(slug)] = sm
+		if id := strings.ToLower(strings.TrimSpace(r.Identifier)); id != "" {
+			byID[id] = sm
+		}
 		out = append(out, sm)
 	}
 	siteZips.mu.Lock()
-	siteZips.byRepo, siteZips.bySlug, siteZips.at = zips, bySlug, time.Now()
+	siteZips.byRepo, siteZips.bySlug, siteZips.byID, siteZips.at = zips, bySlug, byID, time.Now()
 	siteZips.mu.Unlock()
 	if len(out) == 0 {
 		// An empty list is more likely a site problem than every mod being removed.
@@ -289,8 +293,53 @@ var siteZips struct {
 	mu     sync.Mutex
 	byRepo map[string]siteZip
 	bySlug map[string]config.SiteMod
+	byID   map[string]config.SiteMod
 	hinted map[string]string // slug -> normalized version already hinted this session
 	at     time.Time
+}
+
+// StartSiteCatalogWarmup fetches the railroadermods.com catalog in the background
+// on startup so mods hosted on railroadermods.com immediately get their site links
+// (e.g. "Rate Mod") even if Check All on startup is turned off.
+func (m *Manager) StartSiteCatalogWarmup(ctx context.Context) {
+	go func() {
+		siteZips.mu.Lock()
+		ready := siteZips.bySlug != nil && time.Since(siteZips.at) <= 10*time.Minute
+		siteZips.mu.Unlock()
+		if ready {
+			return
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		if _, err := fetchSiteCatalog(reqCtx); err == nil {
+			m.notifyChanged("")
+		}
+	}()
+}
+
+// sitePageFor returns the railroadermods.com slug and mod page URL for a mod if it
+// is present in the cached site catalog (matched by normalized repo URL or mod identifier).
+func sitePageFor(repoURL, identifier string) (string, string) {
+	siteZips.mu.Lock()
+	defer siteZips.mu.Unlock()
+	if repoURL != "" && siteZips.byRepo != nil {
+		if z, ok := siteZips.byRepo[siteRepoKey(repoURL)]; ok && z.slug != "" {
+			if sm, ok := siteZips.bySlug[strings.ToLower(z.slug)]; ok && sm.URL != "" {
+				return sm.Slug, sm.URL
+			}
+			return z.slug, siteModPage + z.slug
+		}
+	}
+	if id := strings.ToLower(strings.TrimSpace(identifier)); id != "" && siteZips.byID != nil {
+		if sm, ok := siteZips.byID[id]; ok && sm.Slug != "" {
+			u := sm.URL
+			if u == "" {
+				u = siteModPage + sm.Slug
+			}
+			return sm.Slug, u
+		}
+	}
+	return "", ""
 }
 
 // LookupSiteMod finds a railroadermods.com mod by slug from stored new mods or the
