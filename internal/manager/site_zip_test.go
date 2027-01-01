@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"switchyard/internal/config"
 	"switchyard/internal/installer"
+	"switchyard/internal/modinfo"
 )
 
 func TestSiteZipMatching(t *testing.T) {
@@ -214,5 +216,53 @@ func TestRepoMapLookupAndNexusValidation(t *testing.T) {
 	e3, ok := repoMapMatch("qbanrambo/goto", "")
 	if !ok || e3.Repo == "" || e3.AssetFilter != "*goto*.zip" {
 		t.Fatalf("unexpected entry for repo mod: ok=%v %+v", ok, e3)
+	}
+}
+
+func TestEnrichDepActionsWithCatalogAndRepoMap(t *testing.T) {
+	siteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"slug":"cruisin","identifier":"jamesplotts/cruisin","title":"Cruisin'","repo":"https://github.com/jamesplotts/cruisin","version":"0.2.9"}]`))
+	}))
+	defer siteSrv.Close()
+	mapSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[
+			{"identifier":"scold/scold","name":"SCOLD LOAD ID","noRepo":true,"nexusUrl":"https://www.nexusmods.com/railroader/mods/434"},
+			{"identifier":"qbanrambo/goto","name":"QbanRambo's Goto","repo":"https://github.com/paladin2005/qbanrambo-railroader-mods","assetFilter":"*goto*.zip","nexusUrl":"https://www.nexusmods.com/railroader/mods/1887"}
+		]`))
+	}))
+	defer mapSrv.Close()
+
+	prevCat, prevMap := siteCatalogURL, siteRepoMapURL
+	siteCatalogURL, siteRepoMapURL = siteSrv.URL, mapSrv.URL
+	defer func() { siteCatalogURL, siteRepoMapURL = prevCat, prevMap }()
+
+	if _, err := fetchSiteCatalog(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := fetchRepoMap(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	deps := []modinfo.DepStatus{
+		{Raw: "jamesplotts/cruisin", Identifier: "jamesplotts/cruisin"},
+		{Raw: "qbanrambo/goto >=1.9.0", Identifier: "qbanrambo/goto"},
+		{Raw: "scold/scold >=1.1.1", Identifier: "scold/scold"},
+		{Raw: "unknown/mod", Identifier: "unknown/mod"},
+	}
+	got := enrichDepActions(deps, map[string]config.ModSource{})
+
+	if got[0].Action != "install_repo" || got[0].TargetRepoURL != "https://github.com/jamesplotts/cruisin" || got[0].TargetName != "Cruisin'" {
+		t.Fatalf("site catalog dep mismatch: %+v", got[0])
+	}
+	if got[1].Action != "install_repo" || got[1].TargetAssetFilter != "*goto*.zip" || got[1].TargetNexusURL == "" {
+		t.Fatalf("repo-map git dep mismatch: %+v", got[1])
+	}
+	if got[2].Action != "nexus" || got[2].TargetNexusURL != "https://www.nexusmods.com/railroader/mods/434" || got[2].TargetName != "SCOLD LOAD ID" {
+		t.Fatalf("repo-map nexus-only dep mismatch: %+v", got[2])
+	}
+	if got[3].Action != "search" {
+		t.Fatalf("unknown dep should fall back to search, got %+v", got[3])
 	}
 }

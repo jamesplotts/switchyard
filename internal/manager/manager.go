@@ -575,14 +575,47 @@ func enrichDepActions(deps []modinfo.DepStatus, regByID map[string]config.ModSou
 			switch {
 			case src.InstalledVersion == "":
 				deps[i].Action = "install"
+				continue
 			case !src.Enabled:
 				deps[i].Action = "enable"
+				continue
 			case src.LatestVersion != "" && modinfo.IsNewer(src.InstalledVersion, src.LatestVersion):
 				deps[i].Action = "update"
-			default:
-				deps[i].Action = "search"
+				continue
 			}
-		} else {
+		}
+
+		// Check railroadermods.com catalog and repo-map index so missing (or outdated local)
+		// dependencies can be installed in 1 click or opened directly on their download page.
+		if sm, ok := siteMatchMod(deps[i].Identifier, "", ""); ok {
+			deps[i].TargetName = sm.Title
+			deps[i].TargetSiteURL = sm.URL
+			if strings.TrimSpace(sm.Repo) != "" {
+				if ref, err := forge.ParseRepoURL(sm.Repo, forge.ProviderAuto); err == nil && ref.Provider != forge.ProviderGit {
+					deps[i].TargetRepoURL = ref.CanonicalURL
+					deps[i].Action = "install_repo"
+				}
+			}
+		}
+		if entry, ok := repoMapMatch(deps[i].Identifier, ""); ok {
+			if deps[i].TargetName == "" && entry.Name != "" {
+				deps[i].TargetName = entry.Name
+			}
+			if deps[i].TargetRepoURL == "" && entry.Repo != "" {
+				if ref, err := forge.ParseRepoURL(entry.Repo, forge.ProviderAuto); err == nil && ref.Provider != forge.ProviderGit {
+					deps[i].TargetRepoURL = ref.CanonicalURL
+					deps[i].TargetAssetFilter = entry.AssetFilter
+					deps[i].Action = "install_repo"
+				}
+			}
+			if entry.NexusURL != "" {
+				deps[i].TargetNexusURL = entry.NexusURL
+				if deps[i].Action == "" && entry.NoRepo {
+					deps[i].Action = "nexus"
+				}
+			}
+		}
+		if deps[i].Action == "" {
 			deps[i].Action = "search"
 		}
 	}

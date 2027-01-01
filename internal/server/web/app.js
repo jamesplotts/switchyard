@@ -715,15 +715,31 @@
         actionBtns = `<button class="btn btn-primary btn-xs" data-act="install" data-id="${esc(d.targetModId)}">⬇ Install</button>`;
       } else if (d.action === 'update' && d.targetModId) {
         actionBtns = `<button class="btn btn-accent btn-xs" data-act="install" data-id="${esc(d.targetModId)}">⬆ Update</button>`;
+      } else if (d.action === 'install_repo' && d.targetRepoUrl) {
+        actionBtns = `<button class="btn btn-primary btn-xs" data-install-dep-repo="${esc(d.targetRepoUrl)}" data-install-dep-filter="${esc(d.targetAssetFilter || '')}" title="Register and install ${esc(d.targetName || d.identifier)} from ${esc(d.targetRepoUrl)}">⬇ Install</button>`;
+        if (d.targetSiteUrl) {
+          actionBtns += ` <a class="btn btn-subtle btn-xs" href="${esc(d.targetSiteUrl)}" target="_blank" rel="noopener" title="View on railroadermods.com">↗ Page</a>`;
+        }
+      } else if (d.action === 'nexus' && d.targetNexusUrl) {
+        actionBtns = `<a class="btn btn-primary btn-xs" href="${esc(d.targetNexusUrl)}" target="_blank" rel="noopener" title="Open ${esc(d.targetName || d.identifier)} on Nexus Mods in your browser">↗ Get on Nexus</a>`;
       } else {
-        actionBtns = `
+        if (d.targetNexusUrl) {
+          actionBtns += `<a class="btn btn-secondary btn-xs" href="${esc(d.targetNexusUrl)}" target="_blank" rel="noopener" title="Open ${esc(d.targetName || d.identifier)} on Nexus Mods in your browser">↗ Nexus</a> `;
+        }
+        if (d.targetSiteUrl) {
+          actionBtns += `<a class="btn btn-secondary btn-xs" href="${esc(d.targetSiteUrl)}" target="_blank" rel="noopener" title="View on railroadermods.com">↗ Site</a> `;
+        }
+        actionBtns += `
           <button class="btn btn-secondary btn-xs" data-find-dep="${esc(d.identifier)}" title="Search GitHub for this dependency">⌕ Find on GitHub</button>
           <button class="btn btn-subtle btn-xs" data-add-dep="${esc(d.identifier)}" title="Register a Git repo URL manually">+ Add Repo</button>`;
       }
     }
+    const nameHint = d.targetName && !d.satisfied
+      ? ` <span class="small muted">(${esc(d.targetName)})</span>`
+      : '';
     return `
       <div class="dep-item">
-        <span class="mono">${esc(d.raw)}</span>
+        <div><span class="mono">${esc(d.raw)}</span>${nameHint}</div>
         <div class="dep-actions">${statusBadge}${actionBtns}</div>
       </div>`;
   }
@@ -2239,6 +2255,30 @@
         await refreshMods();
         toast(`Rolled back ${res.displayName} to ${res.installedVersion}`, 'success');
       } catch (err) { toast(err.message, 'error'); }
+      return;
+    }
+    const instDepBtn = e.target.closest('[data-install-dep-repo]');
+    if (instDepBtn) {
+      const orig = instDepBtn.textContent;
+      instDepBtn.disabled = true;
+      instDepBtn.textContent = 'Installing...';
+      try {
+        const res = await api('/api/mods', {
+          method: 'POST',
+          body: JSON.stringify({
+            repoUrl: instDepBtn.dataset.installDepRepo,
+            assetFilter: instDepBtn.dataset.installDepFilter || '',
+            installNow: true,
+          }),
+        });
+        await refreshMods();
+        loadDetected();
+        toast(`Installed ${res.displayName}!`, 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+        instDepBtn.disabled = false;
+        instDepBtn.textContent = orig;
+      }
       return;
     }
     const findDepBtn = e.target.closest('[data-find-dep]');

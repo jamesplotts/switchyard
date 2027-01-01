@@ -62,14 +62,19 @@ type InstalledMod struct {
 
 // DepStatus describes whether a dependency is satisfied in the Mods directory.
 type DepStatus struct {
-	Raw          string `json:"raw"`
-	Identifier   string `json:"identifier"`
-	Constraint   string `json:"constraint,omitempty"`
-	InstalledVer string `json:"installedVersion,omitempty"`
-	Satisfied    bool   `json:"satisfied"`
-	IsGame       bool   `json:"isGame,omitempty"`
-	Action       string `json:"action,omitempty"`      // "none", "enable", "install", "update", "search"
-	TargetModID  string `json:"targetModId,omitempty"` // matching registered Switchyard mod ID if any
+	Raw               string `json:"raw"`
+	Identifier        string `json:"identifier"`
+	Constraint        string `json:"constraint,omitempty"`
+	InstalledVer      string `json:"installedVersion,omitempty"`
+	Satisfied         bool   `json:"satisfied"`
+	IsGame            bool   `json:"isGame,omitempty"`
+	Action            string `json:"action,omitempty"`            // "none", "enable", "install", "update", "install_repo", "nexus", "search"
+	TargetModID       string `json:"targetModId,omitempty"`       // matching registered Switchyard mod ID if any
+	TargetName        string `json:"targetName,omitempty"`        // friendly mod name from site catalog or repo-map
+	TargetRepoURL     string `json:"targetRepoUrl,omitempty"`     // Git repo URL for 1-click register & install
+	TargetAssetFilter string `json:"targetAssetFilter,omitempty"` // optional asset filter for multi-mod repos
+	TargetSiteURL     string `json:"targetSiteUrl,omitempty"`     // railroadermods.com mod page URL
+	TargetNexusURL    string `json:"targetNexusUrl,omitempty"`    // passive Nexus Mods page URL
 }
 
 // ConflictStatus describes an incompatible mod currently active in the Mods directory.
