@@ -14,6 +14,8 @@ type Settings struct {
 	WatchDir                string `json:"watchDir,omitempty"`
 	WatchAutoInstall        bool   `json:"watchAutoInstall,omitempty"`
 	WatchDeleteAfterInstall bool   `json:"watchDeleteAfterInstall,omitempty"`
+	WatchAutoSuggestLinks   bool   `json:"watchAutoSuggestLinks,omitempty"`
+	WatchAutoSuggestAsked   bool   `json:"watchAutoSuggestAsked,omitempty"`
 	GitHubToken             string `json:"githubToken,omitempty"`
 	GitLabToken             string `json:"gitlabToken,omitempty"`
 	GiteaToken              string `json:"giteaToken,omitempty"`
@@ -37,6 +39,8 @@ type ModSource struct {
 	Identifier         string   `json:"identifier,omitempty"`
 	Author             string   `json:"author,omitempty"`
 	Description        string   `json:"description,omitempty"`
+	NexusURL           string   `json:"nexusUrl,omitempty"`
+	ExternalPageURL    string   `json:"externalPageUrl,omitempty"`
 	IsDLL              bool     `json:"isDll"`
 	Dependencies       []string `json:"dependencies,omitempty"`
 	OptionalDeps       []string `json:"optionalDeps,omitempty"`
@@ -84,15 +88,19 @@ type State struct {
 	SiteCheckedAt string    `json:"siteCheckedAt,omitempty"`
 }
 
-// SiteMod is a mod listed on railroadermods.com.
+// SiteMod is a mod listed on railroadermods.com (hosted or external directory link).
 type SiteMod struct {
-	Slug       string `json:"slug"`
-	Identifier string `json:"identifier,omitempty"`
-	Title      string `json:"title"`
-	Tagline    string `json:"tagline,omitempty"`
-	Repo       string `json:"repo,omitempty"`
-	URL        string `json:"url"`
-	FoundAt    string `json:"foundAt,omitempty"` // when a check first saw it
+	EntryType   string `json:"entryType,omitempty"` // "hosted" (or "") or "external"
+	Slug        string `json:"slug,omitempty"`
+	Identifier  string `json:"identifier,omitempty"`
+	Title       string `json:"title"`
+	Author      string `json:"author,omitempty"`
+	Category    string `json:"category,omitempty"`
+	Tagline     string `json:"tagline,omitempty"`
+	Repo        string `json:"repo,omitempty"`
+	URL         string `json:"url"`
+	ExternalURL string `json:"externalUrl,omitempty"`
+	FoundAt     string `json:"foundAt,omitempty"` // when a check first saw it
 }
 
 // Store manages thread-safe access and atomic persistence of Switchyard state.

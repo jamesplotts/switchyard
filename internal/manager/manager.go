@@ -42,8 +42,12 @@ type ModView struct {
 	SiteURL              string                   `json:"siteUrl,omitempty"`
 	SuggestedRepoURL     string                   `json:"suggestedRepoUrl,omitempty"`
 	SuggestedAssetFilter string                   `json:"suggestedAssetFilter,omitempty"`
-	NoGitRepo            bool                     `json:"noGitRepo,omitempty"`
-	NexusURL             string                   `json:"nexusUrl,omitempty"`
+	NoGitRepo             bool                     `json:"noGitRepo,omitempty"`
+	NexusURL              string                   `json:"nexusUrl,omitempty"`
+	ExternalPageURL       string                   `json:"externalPageUrl,omitempty"`
+	ExternalLatestVersion string                   `json:"externalLatestVersion,omitempty"`
+	ManualUpdateAvailable bool                     `json:"manualUpdateAvailable,omitempty"`
+	InSiteIndex           bool                     `json:"inSiteIndex,omitempty"`
 	InstallPath          string                   `json:"installPath,omitempty"`
 	DependenciesStatus   []modinfo.DepStatus      `json:"dependenciesStatus,omitempty"`
 	OptionalDepsStatus   []modinfo.DepStatus      `json:"optionalDepsStatus,omitempty"`
@@ -231,6 +235,9 @@ func reconcileModWithDisk(
 		}
 		if mod.Identifier == "" && im.Info.EffectiveID() != "" {
 			mod.Identifier = im.Info.EffectiveID()
+		}
+		if mod.ExternalPageURL == "" && isNonForgeExternalURL(im.Info.URL) {
+			mod.ExternalPageURL = strings.TrimSpace(im.Info.URL)
 		}
 		if len(mod.Dependencies) == 0 && len(im.Info.Dependencies.Required) > 0 {
 			mod.Dependencies = im.Info.Dependencies.Required
@@ -501,9 +508,13 @@ func (m *Manager) buildOneView(
 	suggestedAssetFilter := ""
 	noGitRepo := false
 	nexusURL := ""
+	externalLatestVersion := ""
+	manualUpdateAvailable := false
+	inSiteIndex := siteURL != ""
 
 	if isLocal {
 		if sm, ok := siteMatchMod(mod.Identifier, mod.InstalledFolder, mod.Name); ok {
+			inSiteIndex = true
 			if siteSlug == "" {
 				siteSlug, siteURL = sm.Slug, sm.URL
 			}
@@ -515,6 +526,9 @@ func (m *Manager) buildOneView(
 		}
 	}
 	if entry, ok := repoMapMatch(mod.Identifier, mod.InstalledFolder); ok {
+		if entry.NexusURL != "" || entry.Repo != "" || entry.NoRepo {
+			inSiteIndex = true
+		}
 		if isLocal && suggestedRepoURL == "" {
 			if entry.Repo != "" {
 				if sref, err := forge.ParseRepoURL(entry.Repo, forge.ProviderAuto); err == nil && sref.Provider != forge.ProviderGit {
@@ -528,13 +542,38 @@ func (m *Manager) buildOneView(
 		if entry.NexusURL != "" {
 			nexusURL = entry.NexusURL
 		}
+		if isLocal && entry.Repo == "" && entry.LatestVersion != "" {
+			externalLatestVersion = strings.TrimSpace(entry.LatestVersion)
+			if mod.InstalledVersion != "" && modinfo.IsNewer(mod.InstalledVersion, externalLatestVersion) {
+				manualUpdateAvailable = true
+			}
+		}
 	}
 	if nexusURL == "" {
-		// Fall back to a Nexus URL declared directly in the user's local Info.json.
+		// Fall back to a Nexus URL declared in the user's local Info.json or Watch Folder zip filename.
 		if im, ok := byFolder[strings.ToLower(mod.InstalledFolder)]; ok && isNexusPageURL(im.Info.URL) {
 			nexusURL = strings.TrimSpace(im.Info.URL)
 		} else if im, ok := byID[strings.ToLower(mod.Identifier)]; ok && isNexusPageURL(im.Info.URL) {
 			nexusURL = strings.TrimSpace(im.Info.URL)
+		} else if isNexusPageURL(mod.NexusURL) {
+			nexusURL = strings.TrimSpace(mod.NexusURL)
+		}
+	}
+
+	externalPageURL := nexusURL
+	if externalPageURL == "" {
+		if ext, ok := externalDirectoryMatch(mod.Identifier); ok {
+			externalPageURL = ext.ExternalURL
+			inSiteIndex = true
+		}
+	}
+	if externalPageURL == "" && isLocal {
+		if im, ok := byFolder[strings.ToLower(mod.InstalledFolder)]; ok && isNonForgeExternalURL(im.Info.URL) {
+			externalPageURL = strings.TrimSpace(im.Info.URL)
+		} else if im, ok := byID[strings.ToLower(mod.Identifier)]; ok && isNonForgeExternalURL(im.Info.URL) {
+			externalPageURL = strings.TrimSpace(im.Info.URL)
+		} else if isNonForgeExternalURL(mod.ExternalPageURL) {
+			externalPageURL = strings.TrimSpace(mod.ExternalPageURL)
 		}
 	}
 
@@ -550,8 +589,12 @@ func (m *Manager) buildOneView(
 		SiteURL:              siteURL,
 		SuggestedRepoURL:     suggestedRepoURL,
 		SuggestedAssetFilter: suggestedAssetFilter,
-		NoGitRepo:            noGitRepo,
-		NexusURL:             nexusURL,
+		NoGitRepo:             noGitRepo,
+		NexusURL:              nexusURL,
+		ExternalPageURL:       externalPageURL,
+		ExternalLatestVersion: externalLatestVersion,
+		ManualUpdateAvailable: manualUpdateAvailable,
+		InSiteIndex:           inSiteIndex,
 		InstallPath:          installPath,
 		DependenciesStatus:   depsStatus,
 		OptionalDepsStatus:   optStatus,
@@ -1115,9 +1158,14 @@ func (m *Manager) DiscoverGitHub(ctx context.Context, query, mode, sortBy string
 	normMode := strings.ToLower(strings.TrimSpace(mode))
 
 	// Dedicated railroadermods.com catalog view (instant, zero GitHub API calls).
-	if normMode == "site" {
+	if normMode == "site" || normMode == "external" {
 		const perPage = 24
-		all := SearchSiteCatalog(ctx, query)
+		var all []forge.SearchResult
+		if normMode == "external" {
+			all = SearchExternalCatalog(ctx, query)
+		} else {
+			all = SearchSiteCatalog(ctx, query)
+		}
 		start := (page - 1) * perPage
 		if start > len(all) {
 			start = len(all)
@@ -1252,9 +1300,20 @@ func (m *Manager) markRegisteredSearchResults(resp *forge.SearchResponse) {
 		return
 	}
 	byCanonical := map[string]string{}
+	byIdent := map[string]string{}
+	byExternal := map[string]string{}
 	for _, src := range m.store.ListMods() {
 		if ref, err := forge.ParseRepoURL(src.RepoURL, src.Provider); err == nil {
 			byCanonical[strings.ToLower(ref.CanonicalURL)] = src.ID
+		}
+		if id := strings.ToLower(strings.TrimSpace(src.Identifier)); id != "" {
+			byIdent[id] = src.ID
+		}
+		if ext := strings.ToLower(strings.TrimRight(strings.TrimSpace(src.NexusURL), "/")); ext != "" {
+			byExternal[ext] = src.ID
+		}
+		if ext := strings.ToLower(strings.TrimRight(strings.TrimSpace(src.ExternalPageURL), "/")); ext != "" {
+			byExternal[ext] = src.ID
 		}
 	}
 	for i := range resp.Items {
@@ -1262,6 +1321,20 @@ func (m *Manager) markRegisteredSearchResults(resp *forge.SearchResponse) {
 		if id, ok := byCanonical[key]; ok {
 			resp.Items[i].AlreadyRegistered = true
 			resp.Items[i].RegisteredModID = id
+			continue
+		}
+		if resp.Items[i].ExternalOnly {
+			if ident := strings.ToLower(strings.TrimSpace(resp.Items[i].Identifier)); ident != "" {
+				if id, ok := byIdent[ident]; ok {
+					resp.Items[i].AlreadyRegistered = true
+					resp.Items[i].RegisteredModID = id
+					continue
+				}
+			}
+			if id, ok := byExternal[key]; ok {
+				resp.Items[i].AlreadyRegistered = true
+				resp.Items[i].RegisteredModID = id
+			}
 		}
 	}
 }

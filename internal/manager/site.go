@@ -6,8 +6,10 @@ package manager
 // web page and in game until dismissed, installed, or a week old.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,9 +31,11 @@ const (
 )
 
 var (
-	siteCatalogURL = "https://railroadermods.com/mods.json"
-	siteRepoMapURL = "https://railroadermods.com/repo-map.json"
-	siteHintURL    = "https://railroadermods.com/api/v1/mods/"
+	siteCatalogURL         = "https://railroadermods.com/mods.json"
+	siteRepoMapURL         = "https://railroadermods.com/repo-map.json"
+	siteSuggestURL         = "https://railroadermods.com/api/v1/repo-map/suggest"
+	siteVersionSightingURL = "https://railroadermods.com/api/v1/repo-map/version-sighting"
+	siteHintURL            = "https://railroadermods.com/api/v1/mods/"
 )
 
 // SiteNews is the result of the last railroadermods.com check.
@@ -227,13 +231,17 @@ func fetchSiteCatalog(ctx context.Context) ([]config.SiteMod, error) {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	var raw []struct {
-		Slug       string `json:"slug"`
-		Identifier string `json:"identifier"`
-		Title      string `json:"title"`
-		Tagline    string `json:"tagline"`
-		Repo       string `json:"repo"`
-		Version    string `json:"version"`
-		ZipURL     string `json:"zipUrl"`
+		EntryType   string `json:"entryType"`
+		Slug        string `json:"slug"`
+		Identifier  string `json:"identifier"`
+		Title       string `json:"title"`
+		Author      string `json:"author"`
+		Category    string `json:"category"`
+		Tagline     string `json:"tagline"`
+		Repo        string `json:"repo"`
+		Version     string `json:"version"`
+		ZipURL      string `json:"zipUrl"`
+		ExternalURL string `json:"externalUrl"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
 		return nil, err
@@ -242,8 +250,26 @@ func fetchSiteCatalog(ctx context.Context) ([]config.SiteMod, error) {
 	bySlug := map[string]config.SiteMod{}
 	byID := map[string]config.SiteMod{}
 	out := make([]config.SiteMod, 0, len(raw))
+	var ext []config.SiteMod
 	for _, r := range raw {
 		slug := strings.TrimSpace(r.Slug)
+		extURL := strings.TrimSpace(r.ExternalURL)
+		if strings.EqualFold(strings.TrimSpace(r.EntryType), "external") || (slug == "" && extURL != "") {
+			title := strings.TrimSpace(r.Title)
+			if title == "" || !isValidExternalPageURL(extURL) {
+				continue
+			}
+			ext = append(ext, config.SiteMod{
+				EntryType:   "external",
+				Identifier:  strings.TrimSpace(r.Identifier),
+				Title:       title,
+				Author:      strings.TrimSpace(r.Author),
+				Category:    strings.TrimSpace(r.Category),
+				URL:         extURL,
+				ExternalURL: extURL,
+			})
+			continue
+		}
 		if r.Repo != "" && slug != "" {
 			zipURL := ""
 			if installer.IsSiteURL(r.ZipURL) {
@@ -259,8 +285,15 @@ func fetchSiteCatalog(ctx context.Context) ([]config.SiteMod, error) {
 			title = slug
 		}
 		sm := config.SiteMod{
-			Slug: slug, Identifier: r.Identifier, Title: title, Tagline: r.Tagline, Repo: r.Repo,
-			URL: siteModPage + slug,
+			EntryType:  "hosted",
+			Slug:       slug,
+			Identifier: r.Identifier,
+			Title:      title,
+			Author:     strings.TrimSpace(r.Author),
+			Category:   strings.TrimSpace(r.Category),
+			Tagline:    r.Tagline,
+			Repo:       r.Repo,
+			URL:        siteModPage + slug,
 		}
 		bySlug[strings.ToLower(slug)] = sm
 		if id := strings.ToLower(strings.TrimSpace(r.Identifier)); id != "" {
@@ -269,13 +302,43 @@ func fetchSiteCatalog(ctx context.Context) ([]config.SiteMod, error) {
 		out = append(out, sm)
 	}
 	siteZips.mu.Lock()
-	siteZips.byRepo, siteZips.bySlug, siteZips.byID, siteZips.at = zips, bySlug, byID, time.Now()
+	siteZips.byRepo, siteZips.bySlug, siteZips.byID, siteZips.external, siteZips.at = zips, bySlug, byID, ext, time.Now()
 	siteZips.mu.Unlock()
-	if len(out) == 0 {
+	if len(out) == 0 && len(ext) == 0 {
 		// An empty list is more likely a site problem than every mod being removed.
 		return nil, fmt.Errorf("the list was empty")
 	}
 	return out, nil
+}
+
+func isValidExternalPageURL(u string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(u))
+	if err != nil {
+		return false
+	}
+	if parsed.Scheme != "https" && parsed.Scheme != "http" {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	return host != "" && strings.Contains(host, ".") && host != "localhost"
+}
+
+// isNonForgeExternalURL returns true for a valid external mod page URL (e.g. Nexus Mods,
+// an author's website like railroader.alinanova.dev, itch.io) that is not a Git forge
+// repository or railroadermods.com itself.
+func isNonForgeExternalURL(u string) bool {
+	s := strings.TrimSpace(u)
+	if !isValidExternalPageURL(s) {
+		return false
+	}
+	if installer.IsSiteURL(s) {
+		return false
+	}
+	if ref, err := forge.ParseRepoURL(s, forge.ProviderAuto); err == nil &&
+		(ref.Provider == forge.ProviderGitHub || ref.Provider == forge.ProviderGitLab || ref.Provider == forge.ProviderGitea) {
+		return false
+	}
+	return true
 }
 
 func plural(n int) string {
@@ -295,27 +358,30 @@ type siteZip struct {
 }
 
 var siteZips struct {
-	mu     sync.Mutex
-	byRepo map[string]siteZip
-	bySlug map[string]config.SiteMod
-	byID   map[string]config.SiteMod
-	hinted map[string]string // slug -> normalized version already hinted this session
-	at     time.Time
+	mu       sync.Mutex
+	byRepo   map[string]siteZip
+	bySlug   map[string]config.SiteMod
+	byID     map[string]config.SiteMod
+	external []config.SiteMod
+	hinted   map[string]string // slug -> normalized version already hinted this session
+	at       time.Time
 }
 
 // RepoMapEntry is a curated railroadermods.com/repo-map.json record mapping
 // third-party/Nexus mod identifiers to known Git repos (or noRepo: true) and
 // passive Nexus links. Switchyard never contacts NexusMods directly.
 type RepoMapEntry struct {
-	Identifier  string   `json:"identifier"`
-	Folders     []string `json:"folders,omitempty"`
-	Name        string   `json:"name,omitempty"`
-	Author      string   `json:"author,omitempty"`
-	Repo        string   `json:"repo,omitempty"`
-	AssetFilter string   `json:"assetFilter,omitempty"`
-	NoRepo      bool     `json:"noRepo,omitempty"`
-	NexusURL    string   `json:"nexusUrl,omitempty"`
-	Note        string   `json:"note,omitempty"`
+	Identifier      string   `json:"identifier"`
+	Folders         []string `json:"folders,omitempty"`
+	Name            string   `json:"name,omitempty"`
+	Author          string   `json:"author,omitempty"`
+	Repo            string   `json:"repo,omitempty"`
+	AssetFilter     string   `json:"assetFilter,omitempty"`
+	NoRepo          bool     `json:"noRepo,omitempty"`
+	NexusURL        string   `json:"nexusUrl,omitempty"`
+	LatestVersion   string   `json:"latestVersion,omitempty"`
+	LatestVersionAt string   `json:"latestVersionAt,omitempty"`
+	Note            string   `json:"note,omitempty"`
 }
 
 var siteRepoMap struct {
@@ -353,6 +419,7 @@ func fetchRepoMap(ctx context.Context) error {
 		e.Repo = strings.TrimSpace(e.Repo)
 		e.AssetFilter = strings.TrimSpace(e.AssetFilter)
 		e.NexusURL = strings.TrimSpace(e.NexusURL)
+		e.LatestVersion = strings.TrimSpace(e.LatestVersion)
 		if e.NexusURL != "" && !isNexusPageURL(e.NexusURL) {
 			e.NexusURL = ""
 		}
@@ -387,6 +454,113 @@ func repoMapMatch(identifier, folderName string) (RepoMapEntry, bool) {
 		}
 	}
 	return RepoMapEntry{}, false
+}
+
+// RepoMapSuggestionRequest is sent to railroadermods.com to suggest a community link
+// (Nexus Mods number and/or Git repository) for moderator review.
+type RepoMapSuggestionRequest struct {
+	Identifier      string `json:"identifier"`
+	FolderName      string `json:"folderName,omitempty"`
+	ModName         string `json:"modName,omitempty"`
+	Author          string `json:"author,omitempty"`
+	RepoURL         string `json:"repoUrl,omitempty"`
+	AssetFilter     string `json:"assetFilter,omitempty"`
+	NoRepo          bool   `json:"noRepo,omitempty"`
+	NexusInput      string `json:"nexusInput,omitempty"`
+	ObservedVersion string `json:"observedVersion,omitempty"`
+	Note            string `json:"note,omitempty"`
+}
+
+// reportRepoMapVersionSighting notifies railroadermods.com that an opt-in user
+// installed a newer version of an already-indexed manual/Nexus mod from their Watch Folder.
+// Best-effort; never contacts NexusMods.
+func reportRepoMapVersionSighting(ctx context.Context, ident string, nexusModID int, version string) {
+	ident = strings.TrimSpace(ident)
+	version = strings.TrimSpace(version)
+	if ident == "" || version == "" {
+		return
+	}
+	payload := struct {
+		Identifier string `json:"identifier"`
+		NexusModID int    `json:"nexusModId,omitempty"`
+		Version    string `json:"version"`
+	}{
+		Identifier: ident,
+		NexusModID: nexusModID,
+		Version:    version,
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, siteVersionSightingURL, bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "Switchyard-Railroader-ModManager/1.0")
+	resp, err := siteClient.Do(req)
+	if err != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	resp.Body.Close()
+}
+
+// SubmitRepoMapSuggestion forwards a user's link suggestion to railroadermods.com
+// for moderator review. Never contacts NexusMods.
+func (m *Manager) SubmitRepoMapSuggestion(ctx context.Context, req RepoMapSuggestionRequest) (string, error) {
+	req.Identifier = strings.TrimSpace(req.Identifier)
+	req.RepoURL = strings.TrimSpace(req.RepoURL)
+	req.NexusInput = strings.TrimSpace(req.NexusInput)
+	req.Note = strings.TrimSpace(req.Note)
+	if req.Identifier == "" {
+		return "", fmt.Errorf("mod identifier is required")
+	}
+	if req.RepoURL == "" && req.NexusInput == "" && !req.NoRepo {
+		return "", fmt.Errorf("enter a Nexus Mods number, a Git repo URL, or check No public Git repo")
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return "", err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, siteSuggestURL, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("User-Agent", "Switchyard-Railroader-ModManager/1.0")
+	resp, err := siteClient.Do(httpReq)
+	if err != nil {
+		return "", fmt.Errorf("could not reach railroadermods.com: %w", err)
+	}
+	defer resp.Body.Close()
+
+	var parsed struct {
+		OK      bool   `json:"ok"`
+		Message string `json:"message"`
+		Error   string `json:"error"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&parsed)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if parsed.Error != "" {
+			return "", errors.New(parsed.Error)
+		}
+		return "", fmt.Errorf("railroadermods.com returned HTTP %d", resp.StatusCode)
+	}
+	msg := parsed.Message
+	if msg == "" {
+		msg = "Submitted to railroadermods.com for moderator review. Thank you!"
+	}
+	name := req.ModName
+	if name == "" {
+		name = req.Identifier
+	}
+	m.logEvent("info", "", fmt.Sprintf("Suggested link for %s on railroadermods.com.", name))
+	return msg, nil
 }
 
 // isNexusPageURL validates that u is a clean https://(www.)nexusmods.com/... page link.
@@ -476,6 +650,22 @@ func modAuthorPrefix(identifier string) string {
 func compatibleModAuthors(idA, idB string) bool {
 	a, b := modAuthorPrefix(idA), modAuthorPrefix(idB)
 	return a == "" || b == "" || a == b
+}
+
+// externalDirectoryMatch finds a cached external directory-link entry by exact identifier.
+func externalDirectoryMatch(identifier string) (config.SiteMod, bool) {
+	id := strings.ToLower(strings.TrimSpace(identifier))
+	if id == "" {
+		return config.SiteMod{}, false
+	}
+	siteZips.mu.Lock()
+	defer siteZips.mu.Unlock()
+	for _, ext := range siteZips.external {
+		if strings.EqualFold(strings.TrimSpace(ext.Identifier), id) && ext.ExternalURL != "" {
+			return ext, true
+		}
+	}
+	return config.SiteMod{}, false
 }
 
 // siteMatchMod looks up a mod in the cached railroadermods.com catalog by exact
@@ -594,20 +784,38 @@ func (m *Manager) LookupSiteMod(ctx context.Context, slug string) SiteModDetail 
 	return detail
 }
 
-// siteCatalogSnapshot returns the cached railroadermods.com catalog (refreshing if stale),
-// sorted alphabetically by title.
+// siteCatalogSnapshot returns the cached railroadermods.com catalog (both hosted mods
+// and external directory-link mods, refreshing if stale), sorted alphabetically by title.
 func siteCatalogSnapshot(ctx context.Context) []config.SiteMod {
 	siteZips.mu.Lock()
-	stale := siteZips.bySlug == nil || time.Since(siteZips.at) > 10*time.Minute
+	stale := (siteZips.bySlug == nil && len(siteZips.external) == 0) || time.Since(siteZips.at) > 10*time.Minute
 	siteZips.mu.Unlock()
 	if stale {
 		_, _ = fetchSiteCatalog(ctx)
 	}
 	siteZips.mu.Lock()
-	out := make([]config.SiteMod, 0, len(siteZips.bySlug))
+	out := make([]config.SiteMod, 0, len(siteZips.bySlug)+len(siteZips.external))
 	for _, sm := range siteZips.bySlug {
 		out = append(out, sm)
 	}
+	out = append(out, siteZips.external...)
+	siteZips.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Title) < strings.ToLower(out[j].Title)
+	})
+	return out
+}
+
+// siteExternalSnapshot returns only the cached external directory-link entries, sorted by title.
+func siteExternalSnapshot(ctx context.Context) []config.SiteMod {
+	siteZips.mu.Lock()
+	stale := (siteZips.bySlug == nil && len(siteZips.external) == 0) || time.Since(siteZips.at) > 10*time.Minute
+	siteZips.mu.Unlock()
+	if stale {
+		_, _ = fetchSiteCatalog(ctx)
+	}
+	siteZips.mu.Lock()
+	out := append([]config.SiteMod(nil), siteZips.external...)
 	siteZips.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
 		return strings.ToLower(out[i].Title) < strings.ToLower(out[j].Title)
@@ -616,6 +824,25 @@ func siteCatalogSnapshot(ctx context.Context) []config.SiteMod {
 }
 
 func siteModToSearchResult(sm config.SiteMod) (forge.SearchResult, bool) {
+	if strings.EqualFold(sm.EntryType, "external") {
+		extURL := strings.TrimSpace(sm.ExternalURL)
+		if extURL == "" {
+			extURL = strings.TrimSpace(sm.URL)
+		}
+		if strings.TrimSpace(sm.Title) == "" || !isValidExternalPageURL(extURL) {
+			return forge.SearchResult{}, false
+		}
+		return forge.SearchResult{
+			FullName:     strings.TrimSpace(sm.Title),
+			Owner:        strings.TrimSpace(sm.Author),
+			Name:         strings.TrimSpace(sm.Title),
+			HTMLURL:      extURL,
+			Category:     strings.TrimSpace(sm.Category),
+			Identifier:   strings.TrimSpace(sm.Identifier),
+			ExternalOnly: true,
+			Topics:       []string{"railroadermods.com"},
+		}, true
+	}
 	if strings.TrimSpace(sm.Repo) == "" {
 		return forge.SearchResult{}, false
 	}
@@ -641,6 +868,8 @@ func siteModToSearchResult(sm config.SiteMod) (forge.SearchResult, bool) {
 		Name:        name,
 		HTMLURL:     ref.CanonicalURL,
 		Description: desc,
+		Category:    strings.TrimSpace(sm.Category),
+		Identifier:  strings.TrimSpace(sm.Identifier),
 		Topics:      []string{"railroadermods.com"},
 	}, true
 }
@@ -660,8 +889,8 @@ func matchesSiteQuery(sm config.SiteMod, query string) bool {
 	if q == "" {
 		return true
 	}
-	hay := strings.ToLower(sm.Title + " " + sm.Slug + " " + sm.Identifier + " " + sm.Tagline + " " + sm.Repo)
-	compactHay := compactSearchText(sm.Title + " " + sm.Slug + " " + sm.Identifier + " " + sm.Repo)
+	hay := strings.ToLower(sm.Title + " " + sm.Author + " " + sm.Category + " " + sm.Slug + " " + sm.Identifier + " " + sm.Tagline + " " + sm.Repo + " " + sm.ExternalURL)
+	compactHay := compactSearchText(sm.Title + " " + sm.Author + " " + sm.Category + " " + sm.Slug + " " + sm.Identifier + " " + sm.Repo)
 
 	// Match either full compact query (e.g. "quicktab" <-> "Quick Tab") or every space-separated term.
 	if cq := compactSearchText(q); cq != "" && strings.Contains(compactHay, cq) {
@@ -683,9 +912,25 @@ func matchesSiteQuery(sm config.SiteMod, query string) bool {
 	return true
 }
 
-// SearchSiteCatalog returns railroadermods.com catalog mods matching query as Discover SearchResults.
+// SearchSiteCatalog returns railroadermods.com catalog mods (hosted and external directory links)
+// matching query as Discover SearchResults.
 func SearchSiteCatalog(ctx context.Context, query string) []forge.SearchResult {
 	all := siteCatalogSnapshot(ctx)
+	var items []forge.SearchResult
+	for _, sm := range all {
+		if !matchesSiteQuery(sm, query) {
+			continue
+		}
+		if sr, ok := siteModToSearchResult(sm); ok {
+			items = append(items, sr)
+		}
+	}
+	return items
+}
+
+// SearchExternalCatalog returns only external directory-link mods matching query as Discover SearchResults.
+func SearchExternalCatalog(ctx context.Context, query string) []forge.SearchResult {
+	all := siteExternalSnapshot(ctx)
 	var items []forge.SearchResult
 	for _, sm := range all {
 		if !matchesSiteQuery(sm, query) {

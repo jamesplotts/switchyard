@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -49,15 +51,30 @@ type WatchPendingZip struct {
 	Queued     bool              `json:"queued,omitempty"`
 }
 
+// WatchSuggestPrompt is a one-time prompt shown after Switchyard detects a Nexus
+// mod ID from a Watch Folder zip that isn't in railroadermods.com/repo-map.json yet.
+type WatchSuggestPrompt struct {
+	Identifier        string `json:"identifier"`
+	FolderName        string `json:"folderName,omitempty"`
+	ModName           string `json:"modName"`
+	Author            string `json:"author,omitempty"`
+	NexusModID        int    `json:"nexusModId"`
+	NexusURL          string `json:"nexusUrl"`
+	ObservedVersion   string `json:"observedVersion,omitempty"`
+	IsVersionSighting bool   `json:"isVersionSighting,omitempty"`
+}
+
 // WatchStatus reports the current watch folder configuration and pending zips.
 type WatchStatus struct {
-	WatchDir           string            `json:"watchDir"`
-	ResolvedDir        string            `json:"resolvedDir,omitempty"`
-	Active             bool              `json:"active"`
-	DirExists          bool              `json:"dirExists"`
-	AutoInstall        bool              `json:"autoInstall"`
-	DeleteAfterInstall bool              `json:"deleteAfterInstall"`
-	Pending            []WatchPendingZip `json:"pending"`
+	WatchDir           string              `json:"watchDir"`
+	ResolvedDir        string              `json:"resolvedDir,omitempty"`
+	Active             bool                `json:"active"`
+	DirExists          bool                `json:"dirExists"`
+	AutoInstall        bool                `json:"autoInstall"`
+	DeleteAfterInstall bool                `json:"deleteAfterInstall"`
+	AutoSuggestLinks   bool                `json:"autoSuggestLinks"`
+	SuggestPrompt      *WatchSuggestPrompt `json:"suggestPrompt,omitempty"`
+	Pending            []WatchPendingZip   `json:"pending"`
 }
 
 type fileSig struct {
@@ -66,14 +83,15 @@ type fileSig struct {
 }
 
 type watchFolder struct {
-	mu          sync.Mutex
-	activeDir   string
-	initialized bool
-	seen        map[string]fileSig
-	settling    map[string]fileSig
-	retries     map[string]int
-	installing  map[string]bool
-	pending     map[string]WatchPendingZip
+	mu            sync.Mutex
+	activeDir     string
+	initialized   bool
+	seen          map[string]fileSig
+	settling      map[string]fileSig
+	retries       map[string]int
+	installing    map[string]bool
+	pending       map[string]WatchPendingZip
+	suggestPrompt *WatchSuggestPrompt
 }
 
 func (w *watchFolder) initMapsLocked() {
@@ -176,6 +194,11 @@ func (m *Manager) WatchStatus() WatchStatus {
 		p.Queued = queuedSet[p.FileName]
 		pending = append(pending, p)
 	}
+	var prompt *WatchSuggestPrompt
+	if !st.WatchAutoSuggestAsked && !st.WatchAutoSuggestLinks && w.suggestPrompt != nil {
+		cp := *w.suggestPrompt
+		prompt = &cp
+	}
 	w.mu.Unlock()
 	sort.Slice(pending, func(i, j int) bool {
 		if pending[i].DetectedAt != pending[j].DetectedAt {
@@ -190,8 +213,246 @@ func (m *Manager) WatchStatus() WatchStatus {
 		DirExists:          dirExists,
 		AutoInstall:        st.WatchAutoInstall,
 		DeleteAfterInstall: st.WatchDeleteAfterInstall,
+		AutoSuggestLinks:   st.WatchAutoSuggestLinks,
+		SuggestPrompt:      prompt,
 		Pending:            pending,
 	}
+}
+
+var (
+	// Modern Nexus CDN download format: "<Name> <ModID> <Ver> <YYYY-MM-DDTHH-MMZ> <Token>.zip"
+	nexusModernZipRe = regexp.MustCompile(`(?i)^.+?\s+(\d{1,8})\s+(\S+)\s+\d{4}-\d{2}-\d{2}T\d{2}-\d{2}Z\s+[A-Za-z0-9_-]{6,20}\.zip$`)
+	// Classic Nexus CDN download format: "<Name>-<ModID>-<VerWithDashes>-<10-digit-unix-ts>.zip"
+	nexusClassicZipRe = regexp.MustCompile(`(?i)^.+?-(\d{1,8})-((?:[0-9A-Za-z._]+-)+)(\d{10})\.zip$`)
+	// Clean version check for extracted filename versions.
+	nexusCleanVerRe = regexp.MustCompile(`^[vV]?\d+(?:\.\d+){0,3}(?:[-+][0-9A-Za-z._-]+)?$`)
+)
+
+// parseNexusZipMeta extracts the Nexus Mods mod number and file version embedded in
+// standard Nexus CDN download zip filenames without making any network requests.
+func parseNexusZipMeta(fileName string) (int, string, bool) {
+	base := strings.TrimSpace(filepath.Base(fileName))
+	if m := nexusModernZipRe.FindStringSubmatch(base); m != nil {
+		if id, err := strconv.Atoi(m[1]); err == nil && id > 0 && id <= 99999999 {
+			ver := normalizeNexusFilenameVer(m[2])
+			return id, ver, true
+		}
+	}
+	if m := nexusClassicZipRe.FindStringSubmatch(base); m != nil {
+		ts, errTS := strconv.ParseInt(m[3], 10, 64)
+		id, errID := strconv.Atoi(m[1])
+		if errTS == nil && errID == nil && ts >= 1500000000 && id > 0 && id <= 99999999 {
+			rawVer := strings.TrimSuffix(m[2], "-")
+			ver := normalizeNexusClassicVer(rawVer)
+			return id, ver, true
+		}
+	}
+	return 0, "", false
+}
+
+func normalizeNexusFilenameVer(raw string) string {
+	v := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(raw), "v"), "V")
+	if nexusCleanVerRe.MatchString(v) {
+		return v
+	}
+	return ""
+}
+
+func normalizeNexusClassicVer(raw string) string {
+	parts := strings.Split(strings.TrimSpace(raw), "-")
+	if len(parts) == 0 {
+		return ""
+	}
+	// Classic Nexus filenames encode dots as dashes (e.g. "1-2-0" -> "1.2.0").
+	allNumeric := true
+	for _, p := range parts {
+		if p == "" {
+			allNumeric = false
+			break
+		}
+		for _, r := range p {
+			if r < '0' || r > '9' {
+				allNumeric = false
+				break
+			}
+		}
+	}
+	cand := raw
+	if allNumeric {
+		cand = strings.Join(parts, ".")
+	}
+	return normalizeNexusFilenameVer(cand)
+}
+
+// parseNexusModIDFromFilename extracts the Nexus Mods mod number embedded in standard
+// Nexus CDN download zip filenames without making any network requests.
+func parseNexusModIDFromFilename(fileName string) (int, bool) {
+	id, _, ok := parseNexusZipMeta(fileName)
+	return id, ok
+}
+
+func extractNexusIDFromURL(raw string) int {
+	s := strings.TrimSpace(raw)
+	if !isNexusPageURL(s) {
+		return 0
+	}
+	idx := strings.Index(strings.ToLower(s), "/mods/")
+	if idx < 0 {
+		return 0
+	}
+	rest := s[idx+6:]
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0
+	}
+	id, err := strconv.Atoi(rest[:end])
+	if err != nil || id <= 0 || id > 99999999 {
+		return 0
+	}
+	return id
+}
+
+func (m *Manager) handleDetectedNexusLink(ident, folder, name, author, nexusURL, repoURL, observedVer string) {
+	ident = strings.TrimSpace(ident)
+	nexusURL = strings.TrimSpace(nexusURL)
+	observedVer = strings.TrimSpace(observedVer)
+	if ident == "" || nexusURL == "" || repoURL != "" {
+		return
+	}
+	nexusID := extractNexusIDFromURL(nexusURL)
+	if nexusID <= 0 {
+		return
+	}
+	// Skip if already listed as a hosted mod on railroadermods.com/mods.json.
+	if _, ok := siteMatchMod(ident, folder, name); ok {
+		return
+	}
+	st := m.store.Settings()
+	if entry, ok := repoMapMatch(ident, folder); ok && (entry.NexusURL != "" || entry.Repo != "") {
+		// Already indexed: if this is a manual/Nexus mod with a newer version than
+		// railroadermods.com knows about, either report it (if opted in) or surface
+		// the one-time ask prompt (if not yet asked).
+		if entry.Repo == "" && observedVer != "" &&
+			(entry.LatestVersion == "" || modinfo.IsNewer(entry.LatestVersion, observedVer)) {
+			reportIdent := entry.Identifier
+			if reportIdent == "" {
+				reportIdent = ident
+			}
+			if st.WatchAutoSuggestLinks {
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer cancel()
+					reportRepoMapVersionSighting(ctx, reportIdent, nexusID, observedVer)
+				}()
+			} else if !st.WatchAutoSuggestAsked {
+				m.watch.mu.Lock()
+				m.watch.suggestPrompt = &WatchSuggestPrompt{
+					Identifier:        reportIdent,
+					FolderName:        folder,
+					ModName:           name,
+					Author:            author,
+					NexusModID:        nexusID,
+					NexusURL:          nexusURL,
+					ObservedVersion:   observedVer,
+					IsVersionSighting: true,
+				}
+				m.watch.mu.Unlock()
+			}
+		}
+		return
+	}
+
+	if st.WatchAutoSuggestLinks {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			_, _ = m.SubmitRepoMapSuggestion(ctx, RepoMapSuggestionRequest{
+				Identifier:      ident,
+				FolderName:      folder,
+				ModName:         name,
+				Author:          author,
+				NoRepo:          true,
+				NexusInput:      strconv.Itoa(nexusID),
+				ObservedVersion: observedVer,
+			})
+		}()
+		return
+	}
+	if !st.WatchAutoSuggestAsked {
+		m.watch.mu.Lock()
+		m.watch.suggestPrompt = &WatchSuggestPrompt{
+			Identifier:      ident,
+			FolderName:      folder,
+			ModName:         name,
+			Author:          author,
+			NexusModID:      nexusID,
+			NexusURL:        nexusURL,
+			ObservedVersion: observedVer,
+		}
+		m.watch.mu.Unlock()
+	}
+}
+
+// HandleWatchSuggestChoice records the user's one-time answer ("enable", "once", or
+// "dismiss") to the Watch Folder community-link suggestion prompt.
+func (m *Manager) HandleWatchSuggestChoice(ctx context.Context, mode string) (string, error) {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode != "enable" && mode != "once" && mode != "dismiss" {
+		return "", fmt.Errorf("mode must be enable, once, or dismiss")
+	}
+
+	m.watch.mu.Lock()
+	prompt := m.watch.suggestPrompt
+	m.watch.suggestPrompt = nil
+	m.watch.mu.Unlock()
+
+	if _, err := m.store.UpdateSettings(func(st *config.Settings) {
+		st.WatchAutoSuggestAsked = true
+		if mode == "enable" {
+			st.WatchAutoSuggestLinks = true
+		}
+	}); err != nil {
+		return "", err
+	}
+
+	msg := "Got it — Switchyard won't ask again. You can always change this in Settings."
+	if (mode == "enable" || mode == "once") && prompt != nil {
+		if prompt.IsVersionSighting {
+			reportRepoMapVersionSighting(ctx, prompt.Identifier, prompt.NexusModID, prompt.ObservedVersion)
+			if mode == "enable" {
+				msg = "Enabled community link & version sharing and reported " + prompt.ModName + " v" + prompt.ObservedVersion + ". Thank you!"
+			} else {
+				msg = "Reported " + prompt.ModName + " v" + prompt.ObservedVersion + " to railroadermods.com. Thank you!"
+			}
+		} else {
+			subMsg, err := m.SubmitRepoMapSuggestion(ctx, RepoMapSuggestionRequest{
+				Identifier:      prompt.Identifier,
+				FolderName:      prompt.FolderName,
+				ModName:         prompt.ModName,
+				Author:          prompt.Author,
+				NoRepo:          true,
+				NexusInput:      strconv.Itoa(prompt.NexusModID),
+				ObservedVersion: prompt.ObservedVersion,
+			})
+			if err != nil {
+				m.notifyChanged("")
+				return "", err
+			}
+			if mode == "enable" {
+				msg = "Enabled community link & version sharing and submitted " + prompt.ModName + " (#" + strconv.Itoa(prompt.NexusModID) + "). Thank you!"
+			} else {
+				msg = subMsg
+			}
+		}
+	} else if mode == "enable" {
+		msg = "Community link & version sharing for Watch Folder zips is now enabled."
+	}
+
+	m.notifyChanged("")
+	return msg, nil
 }
 
 // ScanWatchFolder scans all existing .zip files in WatchDir and surfaces viable
@@ -582,6 +843,8 @@ func (m *Manager) InstallLocalZip(ctx context.Context, zipPath string, deleteAft
 		}
 	}
 
+	zipNexusID, zipNexusVer, _ := parseNexusZipMeta(filepath.Base(zipPath))
+
 	var views []*ModView
 	for _, cand := range cands {
 		existing, matched := m.findExistingForCandidate(cand)
@@ -635,7 +898,20 @@ func (m *Manager) InstallLocalZip(ctx context.Context, zipPath string, deleteAft
 		}
 		now := time.Now().UTC().Format(time.RFC3339)
 
+		detectedNexusURL := ""
+		if isNexusPageURL(res.Info.URL) {
+			detectedNexusURL = strings.TrimSpace(res.Info.URL)
+		} else if zipNexusID > 0 {
+			detectedNexusURL = fmt.Sprintf("https://www.nexusmods.com/railroader/mods/%d", zipNexusID)
+		}
+		detectedExternalURL := detectedNexusURL
+		if detectedExternalURL == "" && isNonForgeExternalURL(res.Info.URL) {
+			detectedExternalURL = strings.TrimSpace(res.Info.URL)
+		}
+		installedRepoURL := ""
+
 		if matched {
+			installedRepoURL = existing.RepoURL
 			_, _, err = m.store.UpdateMod(modID, func(cur *config.ModSource) {
 				if name != "" {
 					cur.Name = name
@@ -648,6 +924,12 @@ func (m *Manager) InstallLocalZip(ctx context.Context, zipPath string, deleteAft
 				}
 				if res.Info.Description != "" {
 					cur.Description = res.Info.Description
+				}
+				if detectedNexusURL != "" && cur.NexusURL == "" {
+					cur.NexusURL = detectedNexusURL
+				}
+				if detectedExternalURL != "" && cur.ExternalPageURL == "" {
+					cur.ExternalPageURL = detectedExternalURL
 				}
 				cur.IsDLL = res.Info.IsDLL() || cand.HasDLL
 				cur.Dependencies = res.Info.Dependencies.Required
@@ -669,6 +951,7 @@ func (m *Manager) InstallLocalZip(ctx context.Context, zipPath string, deleteAft
 					repoURL = ref.CanonicalURL
 				}
 			}
+			installedRepoURL = repoURL
 			mod := config.ModSource{
 				ID:                modID,
 				RepoURL:           repoURL,
@@ -679,6 +962,8 @@ func (m *Manager) InstallLocalZip(ctx context.Context, zipPath string, deleteAft
 				Identifier:        res.Info.EffectiveID(),
 				Author:            res.Info.Author,
 				Description:       res.Info.Description,
+				NexusURL:          detectedNexusURL,
+				ExternalPageURL:   detectedExternalURL,
 				IsDLL:             res.Info.IsDLL() || cand.HasDLL,
 				Dependencies:      res.Info.Dependencies.Required,
 				OptionalDeps:      res.Info.Dependencies.Optional,
@@ -695,6 +980,14 @@ func (m *Manager) InstallLocalZip(ctx context.Context, zipPath string, deleteAft
 		m.unlockMod(modID)
 		if err != nil {
 			return views, err
+		}
+
+		if detectedNexusURL != "" {
+			observedVer := strings.TrimSpace(res.Info.Version)
+			if observedVer == "" {
+				observedVer = zipNexusVer
+			}
+			m.handleDetectedNexusLink(res.Info.EffectiveID(), res.FolderName, name, res.Info.Author, detectedNexusURL, installedRepoURL, observedVer)
 		}
 
 		actionWord := "Installed"

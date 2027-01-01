@@ -136,6 +136,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/watch/scan", s.handleWatchScan)
 	s.mux.HandleFunc("POST /api/watch/install", s.handleWatchInstall)
 	s.mux.HandleFunc("POST /api/watch/dismiss", s.handleWatchDismiss)
+	s.mux.HandleFunc("POST /api/watch/suggest-choice", s.handleWatchSuggestChoice)
 	s.mux.HandleFunc("GET /api/app-install/status", s.handleAppInstallStatus)
 	s.mux.HandleFunc("POST /api/app-install", s.handleAppInstall)
 	s.mux.HandleFunc("POST /api/app-uninstall", s.handleAppUninstall)
@@ -154,6 +155,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/game/exit", s.handleGameExit)
 	s.mux.HandleFunc("POST /api/site/dismiss", s.handleSiteDismiss)
 	s.mux.HandleFunc("GET /api/site/mod/{slug}", s.handleSiteMod)
+	s.mux.HandleFunc("POST /api/repo-map/suggest", s.handleSuggestRepoMap)
 	s.mux.HandleFunc("POST /api/game/queue-new", s.handleGameQueueNew)
 	s.mux.HandleFunc("POST /api/game/queue-watch", s.handleGameQueueWatch)
 	s.mux.HandleFunc("POST /api/game/open-mod", s.handleGameOpenMod)
@@ -170,6 +172,8 @@ type safeSettings struct {
 	WatchDir                string `json:"watchDir"`
 	WatchAutoInstall        bool   `json:"watchAutoInstall"`
 	WatchDeleteAfterInstall bool   `json:"watchDeleteAfterInstall"`
+	WatchAutoSuggestLinks   bool   `json:"watchAutoSuggestLinks"`
+	WatchAutoSuggestAsked   bool   `json:"watchAutoSuggestAsked"`
 	HasGitHubToken          bool   `json:"hasGitHubToken"`
 	HasGitLabToken          bool   `json:"hasGitLabToken"`
 	HasGiteaToken           bool   `json:"hasGiteaToken"`
@@ -183,6 +187,8 @@ func toSafeSettings(st config.Settings) safeSettings {
 		WatchDir:                st.WatchDir,
 		WatchAutoInstall:        st.WatchAutoInstall,
 		WatchDeleteAfterInstall: st.WatchDeleteAfterInstall,
+		WatchAutoSuggestLinks:   st.WatchAutoSuggestLinks,
+		WatchAutoSuggestAsked:   st.WatchAutoSuggestAsked,
 		HasGitHubToken:          strings.TrimSpace(st.GitHubToken) != "",
 		HasGitLabToken:          strings.TrimSpace(st.GitLabToken) != "",
 		HasGiteaToken:           strings.TrimSpace(st.GiteaToken) != "",
@@ -586,6 +592,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		WatchDir                *string `json:"watchDir"`
 		WatchAutoInstall        *bool   `json:"watchAutoInstall"`
 		WatchDeleteAfterInstall *bool   `json:"watchDeleteAfterInstall"`
+		WatchAutoSuggestLinks   *bool   `json:"watchAutoSuggestLinks"`
 		GitHubToken             *string `json:"githubToken"`
 		ClearGitHubToken        bool    `json:"clearGitHubToken"`
 		GitLabToken             *string `json:"gitlabToken"`
@@ -613,6 +620,12 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.WatchDeleteAfterInstall != nil {
 			st.WatchDeleteAfterInstall = *body.WatchDeleteAfterInstall
+		}
+		if body.WatchAutoSuggestLinks != nil {
+			if st.WatchAutoSuggestLinks != *body.WatchAutoSuggestLinks {
+				st.WatchAutoSuggestAsked = true
+			}
+			st.WatchAutoSuggestLinks = *body.WatchAutoSuggestLinks
 		}
 		if body.ClearGitHubToken {
 			st.GitHubToken = ""
@@ -698,6 +711,29 @@ func (s *Server) handleWatchDismiss(w http.ResponseWriter, r *http.Request) {
 	s.mgr.DismissWatchedZip(body.FileName)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"watch": s.mgr.WatchStatus(),
+	})
+}
+
+func (s *Server) handleWatchSuggestChoice(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Mode string `json:"mode"` // "enable", "once", or "dismiss"
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	msg, err := s.mgr.HandleWatchSuggestChoice(ctx, body.Mode)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"message":  msg,
+		"settings": toSafeSettings(s.mgr.Store().Settings()),
+		"watch":    s.mgr.WatchStatus(),
 	})
 }
 
@@ -988,6 +1024,25 @@ func (s *Server) handleSiteDismiss(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"site": s.mgr.SiteNews()})
+}
+
+func (s *Server) handleSuggestRepoMap(w http.ResponseWriter, r *http.Request) {
+	var req manager.RepoMapSuggestionRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	msg, err := s.mgr.SubmitRepoMapSuggestion(ctx, req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": msg,
+	})
 }
 
 func (s *Server) handleGameStatus(w http.ResponseWriter, r *http.Request) {

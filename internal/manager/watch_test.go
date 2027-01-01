@@ -3,6 +3,9 @@ package manager
 import (
 	"archive/zip"
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -202,5 +205,237 @@ func TestWatchFolderManualAndDeleteAndAutoInstall(t *testing.T) {
 	}
 	if gs := mgr.GameStatus(); len(gs.QueuedWatch) != 0 {
 		t.Fatalf("expected QueuedWatch cleared, got %+v", gs.QueuedWatch)
+	}
+}
+
+func TestParseNexusModIDFromFilenameAndAskOnceFlow(t *testing.T) {
+	cases := []struct {
+		name string
+		want int
+		ok   bool
+	}{
+		{"American Liveries 1946 1.0.1 2026-11-04T06-13Z 3aykgngTP.zip", 1946, true},
+		{"Saltys Freight Trucks 1948 1.0.3 2026-11-22T07-04Z aoigWOWf1.zip", 1948, true},
+		{"Purchaseable PS2 2850 1 2026-12-31T22-20Z VT7fQgAbV.zip", 2850, true},
+		{"BonChoi'SGovIslandEngineService 2843 5 2027-01-01T02-48Z QXZc9KF8m.zip", 2843, true},
+		{"Alwgenericroundhouse 2705 3.0.0 2026-12-18T16-36Z DBw1ClCrw.zip", 2705, true},
+		{"V100dr 0.8.65 2851 2 2027-01-01T02-26Z 8MqYUAL6m.zip", 2851, true},
+		{"Black Gold-Bunker C Supply 2854 1.21 2027-01-01T03-23Z oYhWtmyDX.zip", 2854, true},
+		{"EastWhittierSawmill-1967-1-1-8-1735689000.zip", 1967, true},
+		{"Conductor-0.2.33.zip", 0, false},
+		{"WaypointQueuePlus-0.1.5.zip", 0, false},
+		{"MyCustomPack.zip", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := parseNexusModIDFromFilename(tc.name)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("parseNexusModIDFromFilename(%q) = (%d, %v), want (%d, %v)", tc.name, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	// End-to-end ask-once + auto-suggest test.
+	var submitted []RepoMapSuggestionRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req RepoMapSuggestionRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
+			submitted = append(submitted, req)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"ok":true,"message":"Submitted!"}`))
+	}))
+	defer srv.Close()
+
+	prevSuggest := siteSuggestURL
+	siteSuggestURL = srv.URL
+	defer func() { siteSuggestURL = prevSuggest }()
+
+	// Ensure caches are empty so this mod is unrecognized on railroadermods.com.
+	siteZips.mu.Lock()
+	siteZips.bySlug = nil
+	siteZips.byID = nil
+	siteZips.mu.Unlock()
+	siteRepoMap.mu.Lock()
+	siteRepoMap.byID = nil
+	siteRepoMap.byFolder = nil
+	siteRepoMap.mu.Unlock()
+
+	tmp := t.TempDir()
+	modsDir := filepath.Join(tmp, "Mods")
+	watchDir := filepath.Join(tmp, "Watch")
+	if err := os.MkdirAll(modsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(watchDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.OpenStore(filepath.Join(tmp, "data"), modsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := New(store)
+
+	zp := filepath.Join(watchDir, "Purchaseable PS2 2850 1 2026-12-31T22-20Z VT7fQgAbV.zip")
+	writeWatchTestZip(t, zp, map[string]string{
+		"Purchaseable PS2/Info.json": `{"identifier":"roof-asian/purchaseable-ps2","name":"Purchasable PS2","version":"1.0.0","author":"Roof Asian"}`,
+	})
+
+	views, err := mgr.InstallLocalZip(context.Background(), zp, false)
+	if err != nil || len(views) != 1 {
+		t.Fatalf("InstallLocalZip failed: err=%v views=%d", err, len(views))
+	}
+	if views[0].NexusURL != "https://www.nexusmods.com/railroader/mods/2850" {
+		t.Fatalf("expected local NexusURL captured from filename, got %q", views[0].NexusURL)
+	}
+
+	// Should surface the one-time ask prompt (and NOT have submitted yet).
+	if len(submitted) != 0 {
+		t.Fatalf("must not submit before user opts in, got %d", len(submitted))
+	}
+	ws := mgr.WatchStatus()
+	if ws.SuggestPrompt == nil || ws.SuggestPrompt.NexusModID != 2850 {
+		t.Fatalf("expected SuggestPrompt for #2850, got %+v", ws.SuggestPrompt)
+	}
+
+	// User clicks "Yes — Share #2850 & Enable": submits once, marks asked=true & enabled=true, clears prompt.
+	if _, err := mgr.HandleWatchSuggestChoice(context.Background(), "enable"); err != nil {
+		t.Fatalf("HandleWatchSuggestChoice failed: %v", err)
+	}
+	if len(submitted) != 1 || submitted[0].NexusInput != "2850" || submitted[0].Identifier != "roof-asian/purchaseable-ps2" {
+		t.Fatalf("unexpected submitted payload: %+v", submitted)
+	}
+	st := store.Settings()
+	if !st.WatchAutoSuggestAsked || !st.WatchAutoSuggestLinks {
+		t.Fatalf("expected WatchAutoSuggestAsked=true and WatchAutoSuggestLinks=true, got %+v", st)
+	}
+	if mgr.WatchStatus().SuggestPrompt != nil {
+		t.Fatal("SuggestPrompt should be cleared after user answers")
+	}
+	if submitted[0].ObservedVersion != "1.0.0" {
+		t.Fatalf("expected ObservedVersion 1.0.0, got %q", submitted[0].ObservedVersion)
+	}
+}
+
+func TestParseNexusZipMetaAndVersionSighting(t *testing.T) {
+	id, ver, ok := parseNexusZipMeta("American Liveries 1946 1.0.1 2026-11-04T06-13Z 3aykgngTP.zip")
+	if !ok || id != 1946 || ver != "1.0.1" {
+		t.Fatalf("modern parse mismatch: id=%d ver=%q ok=%v", id, ver, ok)
+	}
+	id, ver, ok = parseNexusZipMeta("MyMod-2843-1-2-0-1735000000.zip")
+	if !ok || id != 2843 || ver != "1.2.0" {
+		t.Fatalf("classic parse mismatch: id=%d ver=%q ok=%v", id, ver, ok)
+	}
+
+	gotCh := make(chan struct {
+		Identifier string `json:"identifier"`
+		NexusModID int    `json:"nexusModId"`
+		Version    string `json:"version"`
+	}, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Identifier string `json:"identifier"`
+			NexusModID int    `json:"nexusModId"`
+			Version    string `json:"version"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
+			gotCh <- body
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	prevSight := siteVersionSightingURL
+	siteVersionSightingURL = srv.URL
+	defer func() { siteVersionSightingURL = prevSight }()
+
+	siteRepoMap.mu.Lock()
+	siteRepoMap.byID = map[string]RepoMapEntry{
+		"scdn/freight-trucks": {
+			Identifier:    "scdn/freight-trucks",
+			Name:          "Saltys Freight Trucks",
+			NoRepo:        true,
+			NexusURL:      "https://www.nexusmods.com/railroader/mods/1948",
+			LatestVersion: "1.0.3",
+		},
+	}
+	siteRepoMap.byFolder = map[string]RepoMapEntry{}
+	siteRepoMap.mu.Unlock()
+	t.Cleanup(func() {
+		siteRepoMap.mu.Lock()
+		siteRepoMap.byID = nil
+		siteRepoMap.byFolder = nil
+		siteRepoMap.mu.Unlock()
+	})
+
+	tmp := t.TempDir()
+	modsDir := filepath.Join(tmp, "Mods")
+	watchDir := filepath.Join(tmp, "Watch")
+	_ = os.MkdirAll(modsDir, 0o755)
+	_ = os.MkdirAll(watchDir, 0o755)
+	store, err := config.OpenStore(filepath.Join(tmp, "data"), modsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = store.UpdateSettings(func(st *config.Settings) {
+		st.WatchAutoSuggestLinks = true
+		st.WatchAutoSuggestAsked = true
+	})
+	mgr := New(store)
+
+	// Installing an older version (1.0.1) when repo-map knows 1.0.3 should flag ManualUpdateAvailable.
+	oldZip := filepath.Join(watchDir, "Saltys Freight Trucks 1948 1.0.1 2026-11-01T00-00Z abcdef12.zip")
+	writeWatchTestZip(t, oldZip, map[string]string{
+		"Saltys Freight Trucks/Info.json": `{"identifier":"scdn/freight-trucks","name":"Saltys Freight Trucks","version":"1.0.1"}`,
+	})
+	views, err := mgr.InstallLocalZip(context.Background(), oldZip, false)
+	if err != nil || len(views) != 1 {
+		t.Fatalf("InstallLocalZip(1.0.1) failed: %v", err)
+	}
+	if !views[0].ManualUpdateAvailable || views[0].ExternalLatestVersion != "1.0.3" {
+		t.Fatalf("expected ManualUpdateAvailable=true ExternalLatestVersion=1.0.3, got %+v", views[0])
+	}
+
+	// Installing a newer version (1.0.4) when opted in should report a version sighting.
+	newZip := filepath.Join(watchDir, "Saltys Freight Trucks 1948 1.0.4 2026-12-01T00-00Z zyxwv987.zip")
+	writeWatchTestZip(t, newZip, map[string]string{
+		"Saltys Freight Trucks/Info.json": `{"identifier":"scdn/freight-trucks","name":"Saltys Freight Trucks","version":"1.0.4"}`,
+	})
+	views, err = mgr.InstallLocalZip(context.Background(), newZip, false)
+	if err != nil || len(views) != 1 {
+		t.Fatalf("InstallLocalZip(1.0.4) failed: %v", err)
+	}
+	if views[0].ManualUpdateAvailable {
+		t.Fatalf("expected ManualUpdateAvailable=false on 1.0.4 >= 1.0.3, got %+v", views[0])
+	}
+
+	got := <-gotCh
+	if got.Identifier != "scdn/freight-trucks" || got.NexusModID != 1948 || got.Version != "1.0.4" {
+		t.Fatalf("unexpected version sighting payload: %+v", got)
+	}
+
+	// Unasked user installing a newer version of an already-indexed mod should see the
+	// one-time prompt with IsVersionSighting=true and send the sighting when accepting.
+	_, _ = store.UpdateSettings(func(st *config.Settings) {
+		st.WatchAutoSuggestLinks = false
+		st.WatchAutoSuggestAsked = false
+	})
+	newerZip := filepath.Join(watchDir, "Saltys Freight Trucks 1948 1.0.5 2026-12-10T00-00Z zyxwv999.zip")
+	writeWatchTestZip(t, newerZip, map[string]string{
+		"Saltys Freight Trucks/Info.json": `{"identifier":"scdn/freight-trucks","name":"Saltys Freight Trucks","version":"1.0.5"}`,
+	})
+	if _, err := mgr.InstallLocalZip(context.Background(), newerZip, false); err != nil {
+		t.Fatalf("InstallLocalZip(1.0.5) failed: %v", err)
+	}
+	ws := mgr.WatchStatus()
+	if ws.SuggestPrompt == nil || !ws.SuggestPrompt.IsVersionSighting || ws.SuggestPrompt.ObservedVersion != "1.0.5" {
+		t.Fatalf("expected version-sighting SuggestPrompt, got %+v", ws.SuggestPrompt)
+	}
+	if _, err := mgr.HandleWatchSuggestChoice(context.Background(), "once"); err != nil {
+		t.Fatalf("HandleWatchSuggestChoice(once) failed: %v", err)
+	}
+	got2 := <-gotCh
+	if got2.Identifier != "scdn/freight-trucks" || got2.Version != "1.0.5" {
+		t.Fatalf("unexpected version sighting payload after prompt: %+v", got2)
 	}
 }

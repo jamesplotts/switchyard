@@ -280,10 +280,11 @@
 
   function modActionRank(m) {
     const isLocal = m.resolvedProvider === 'local';
-    if (!isLocal && m.installedVersion && m.hasUpdate) return 0; // Updatable
-    if (!isLocal && !m.installedVersion) return 1;               // Install
-    if (!isLocal && m.installedVersion) return 2;                // Up to date (Reinstall)
-    return 3;                                                    // Local (Link Repo)
+    if (!isLocal && m.installedVersion && m.hasUpdate) return 0;               // Git Updatable
+    if (isLocal && m.installedVersion && m.manualUpdateAvailable) return 1;    // Newer manual/Nexus version seen
+    if (!isLocal && !m.installedVersion) return 2;                             // Install
+    if (!isLocal && m.installedVersion) return 3;                              // Up to date (Reinstall)
+    return 4;                                                                  // Local (Link Repo)
   }
 
   function modStateRank(m) {
@@ -326,7 +327,7 @@
   function filteredMods() {
     const q = state.search.trim().toLowerCase();
     const list = state.mods.filter((m) => {
-      if (state.filter === 'updates' && !m.hasUpdate) return false;
+      if (state.filter === 'updates' && !m.hasUpdate && !m.manualUpdateAvailable) return false;
       if (state.filter === 'installed' && !m.installedVersion) return false;
       if (state.filter === 'local' && m.resolvedProvider !== 'local') return false;
       if (state.filter === 'not_installed' && m.installedVersion) return false;
@@ -361,7 +362,7 @@
     tbody.innerHTML = list.map((m) => {
       const prog = state.progress[m.id];
       const rowClasses = [];
-      if (m.hasUpdate) rowClasses.push('row-update');
+      if (m.hasUpdate || m.manualUpdateAvailable) rowClasses.push('row-update');
       if (m.installedVersion && !m.enabled) rowClasses.push('row-disabled');
 
       // State pill
@@ -396,7 +397,17 @@
 
       // Version cell
       let verHtml = '';
-      if (isLocal && m.installedVersion) {
+      if (isLocal && m.installedVersion && m.manualUpdateAvailable && m.externalLatestVersion) {
+        verHtml = `
+          <div class="ver-stack">
+            <div class="ver-line">
+              <span class="muted">${esc(m.installedVersion)}</span>
+              <span class="ver-arrow">→</span>
+              <span class="ver-new">${esc(m.externalLatestVersion)}</span>
+            </div>
+            <span class="ver-badge-update">Newer Version Seen</span>
+          </div>`;
+      } else if (isLocal && m.installedVersion) {
         verHtml = `
           <div class="ver-stack">
             <div class="ver-line"><span>${esc(m.installedVersion)}</span></div>
@@ -438,6 +449,8 @@
            <div class="small muted mono">${esc(sizeStr || (m.latestIsSourceZip ? 'source zip' : '—'))}</div>`;
 
       // Primary action button
+      const extPageUrl = m.externalPageUrl || m.nexusUrl || '';
+      const extShortLabel = extPageUrl ? externalShortLabel(extPageUrl) : '';
       let primaryBtn = '';
       if (prog) {
         primaryBtn = `<button class="btn btn-secondary btn-sm" disabled>Working...</button>`;
@@ -445,9 +458,11 @@
         primaryBtn = `<button class="btn btn-danger btn-sm" data-act="remove" data-id="${esc(m.id)}" title="Remove this uninstalled mod from Switchyard">✕ Remove</button>`;
       } else if (isLocal && m.suggestedRepoUrl) {
         primaryBtn = `<button class="btn btn-accent btn-sm" data-act="link-suggested" data-id="${esc(m.id)}" title="Link to ${esc(m.suggestedRepoUrl)} (found on railroadermods.com)">⚡ Link Repo</button>`;
+      } else if (isLocal && m.manualUpdateAvailable && extPageUrl) {
+        primaryBtn = `<a class="btn btn-accent btn-sm" href="${esc(extPageUrl)}" target="_blank" rel="noopener" title="Newer version ${esc(m.externalLatestVersion)} seen — open mod page to download into your Watch Folder">↗ Get ${esc(m.externalLatestVersion)}</a>`;
       } else if (isLocal && m.noGitRepo) {
-        primaryBtn = m.nexusUrl
-          ? `<a class="btn btn-subtle btn-sm" href="${esc(m.nexusUrl)}" target="_blank" rel="noopener" title="Open mod page on Nexus Mods in your browser">↗ Nexus</a>`
+        primaryBtn = extPageUrl
+          ? `<a class="btn btn-subtle btn-sm" href="${esc(extPageUrl)}" target="_blank" rel="noopener" title="Open mod page in your browser">↗ ${esc(extShortLabel)}</a>`
           : '';
       } else if (isLocal) {
         primaryBtn = `<button class="btn btn-secondary btn-sm" data-act="details" data-id="${esc(m.id)}">+ Link Repo</button>`;
@@ -470,8 +485,12 @@
         ? `<a class="rate-chip" href="${esc(m.siteUrl)}#ratings" target="_blank" rel="noopener" title="Rate this mod on railroadermods.com">★ Rate Mod</a>`
         : '';
 
-      const nexusChipHtml = (m.nexusUrl && !m.siteUrl)
-        ? `<a class="nexus-chip" href="${esc(m.nexusUrl)}" target="_blank" rel="noopener" title="View mod on Nexus Mods in your browser">↗ Nexus</a>`
+      const nexusChipHtml = (extPageUrl && !m.siteUrl)
+        ? `<a class="nexus-chip" href="${esc(extPageUrl)}" target="_blank" rel="noopener" title="Open mod page on ${esc(externalHostLabel(extPageUrl))} in your browser">↗ ${esc(extShortLabel)}</a>`
+        : '';
+
+      const suggestChipHtml = (isLocal && m.installedVersion && m.identifier && !m.siteUrl && !m.inSiteIndex && !m.suggestedRepoUrl)
+        ? `<button type="button" class="suggest-chip" data-suggest-mod="${esc(m.id)}" title="Suggest a GitHub/GitLab/Codeberg repo link for this mod on railroadermods.com">💡 Suggest Repo</button>`
         : '';
 
       const rightExtraBtn = isLocal
@@ -498,6 +517,7 @@
               ${repoChipHtml}
               ${rateChipHtml}
               ${nexusChipHtml}
+              ${suggestChipHtml}
               ${m.author ? `<span>by ${esc(m.author)}</span>` : ''}
               ${m.installedFolder ? `<span class="mono muted">Mods/${esc(m.installedFolder)}</span>` : ''}
             </div>
@@ -598,10 +618,12 @@
         if (m.nexusUrl) {
           suggestionHtml += `<div class="small" style="margin-top:2px;"><a href="${esc(m.nexusUrl)}" target="_blank" rel="noopener">↗ View on Nexus</a></div>`;
         }
+        const canSuggest = !m.suggestedSiteUrl && !m.nexusUrl && (info.identifier || info.id);
         action = `
           <div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;">
             <button class="btn btn-secondary btn-sm" data-import-local="${esc(m.folderName)}">+ Import Local</button>
             ${m.noGitRepo ? '' : `<button class="btn btn-subtle btn-sm" data-manual-add="${esc(info.name || m.folderName)}">+ Link Repo...</button>`}
+            ${canSuggest ? `<button class="btn btn-subtle btn-sm" data-suggest-detected="${esc(m.folderName)}" title="Suggest a GitHub/GitLab/Codeberg repo link for the community index">💡 Suggest Repo</button>` : ''}
             <button class="btn btn-danger btn-sm" data-delete-detected="${esc(m.folderName)}" title="Delete this folder from Railroader/Mods">✕ Delete</button>
           </div>`;
       }
@@ -642,6 +664,7 @@
     $('#set-watch-dir').value = s.watchDir || '';
     $('#set-watch-auto').checked = !!s.watchAutoInstall;
     $('#set-watch-delete').checked = !!s.watchDeleteAfterInstall;
+    $('#set-watch-auto-suggest').checked = !!s.watchAutoSuggestLinks;
     $('#set-check-startup').checked = !!s.checkOnStartup;
     $('#set-max-backups').value = s.maxBackupsPerMod || 5;
     $('#set-data-dir').textContent = state.system?.dataDir || '—';
@@ -809,11 +832,15 @@
       : '<div class="muted small">No backups yet. Switchyard automatically snapshots the previous version whenever you update a mod.</div>';
 
     const isLocal = m.resolvedProvider === 'local';
+    const extPageUrl = m.externalPageUrl || m.nexusUrl || '';
     const rateBtn = m.siteUrl
       ? `<a class="btn btn-secondary btn-sm" href="${esc(m.siteUrl)}#ratings" target="_blank" rel="noopener" title="Rate this mod on railroadermods.com">★ Rate Mod</a>`
       : '';
-    const nexusBtn = m.nexusUrl
-      ? `<a class="btn btn-secondary btn-sm" href="${esc(m.nexusUrl)}" target="_blank" rel="noopener" title="Open mod page on Nexus Mods in your browser">↗ View on Nexus</a>`
+    const nexusBtn = extPageUrl
+      ? `<a class="btn btn-secondary btn-sm" href="${esc(extPageUrl)}" target="_blank" rel="noopener" title="Open mod page on ${esc(externalHostLabel(extPageUrl))} in your browser">↗ View on ${esc(externalHostLabel(extPageUrl))}</a>`
+      : '';
+    const suggestBtn = (isLocal && m.identifier && !m.siteUrl)
+      ? `<button class="btn btn-subtle btn-sm" data-suggest-mod="${esc(m.id)}" title="Suggest a GitHub/GitLab/Codeberg repo link for the community index">💡 Suggest Repo</button>`
       : '';
     const quickRemoveBtn = !m.installedVersion
       ? `<button class="btn btn-danger btn-sm" data-remove-mod="${esc(m.id)}" data-delete-files="false">✕ Remove from Switchyard</button>`
@@ -823,6 +850,7 @@
            <button class="btn btn-secondary btn-sm" data-find-dep="${esc(m.identifier || m.displayName)}">⌕ Find on GitHub</button>
            ${rateBtn}
            ${nexusBtn}
+           ${suggestBtn}
            ${m.installPath ? `<button class="btn btn-subtle btn-sm" data-open-path="${esc(m.installPath)}">📂 Open Folder</button>` : ''}
            ${quickRemoveBtn}
          </div>`
@@ -838,6 +866,13 @@
 
     const linkRepoSection = isLocal
       ? `<div class="drawer-section">
+           ${m.manualUpdateAvailable && m.externalLatestVersion
+             ? `<div class="probe-box ok mb-12">
+                  <strong>Newer version seen: ${esc(m.externalLatestVersion)}</strong> (you have <code>${esc(m.installedVersion)}</code>).
+                  Download the latest zip from the mod page into your Watch Folder to update.
+                  ${extPageUrl ? `<div style="margin-top:8px;"><a class="btn btn-primary btn-xs" href="${esc(extPageUrl)}" target="_blank" rel="noopener">↗ Open ${esc(externalHostLabel(extPageUrl))}</a></div>` : ''}
+                </div>`
+             : ''}
            <h3>Link a Git Repository for Automatic Updates</h3>
            ${m.suggestedRepoUrl
              ? `<p class="hint mb-12"><strong class="text-amber">Found on railroadermods.com:</strong> We matched this mod to <code>${esc(m.suggestedRepoUrl)}</code>. Click <strong>Link Repo</strong> below to enable automatic update checks and 1-click updates.</p>`
@@ -1371,12 +1406,46 @@
     }
     parts.push(w.autoInstall ? 'Auto-install: ON' : 'Auto-install: OFF (prompts in Mods)');
     parts.push(w.deleteAfterInstall ? 'Delete zip after install: ON' : 'Delete zip after install: OFF');
+    parts.push(w.autoSuggestLinks ? 'Auto-suggest links: ON' : 'Auto-suggest links: OFF');
     const nPending = (w.pending || []).length;
     if (nPending > 0) parts.push(`${nPending} zip${nPending === 1 ? '' : 's'} waiting`);
     line.innerHTML = parts.join(' &nbsp;·&nbsp; ');
   }
 
+  function renderWatchSuggestPrompt() {
+    const box = $('#watch-suggest-prompt');
+    if (!box) return;
+    const p = state.watch && state.watch.suggestPrompt;
+    if (!p) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+    const lead = p.isVersionSighting
+      ? `Switchyard noticed a newer version (<code>${esc(p.observedVersion)}</code>) of <strong>${esc(p.modName || p.identifier)}</strong> from Nexus Mods (<code>#${esc(p.nexusModId)}</code>).`
+      : `Switchyard detected that <strong>${esc(p.modName || p.identifier)}</strong>${p.observedVersion ? ` (<code>${esc(p.observedVersion)}</code>)` : ''} came from Nexus Mods (<code>#${esc(p.nexusModId)}</code>), which isn't in the <code>railroadermods.com</code> index yet.`;
+    const primaryLabel = p.isVersionSighting
+      ? `Yes — Share v${esc(p.observedVersion)} &amp; Enable`
+      : `Yes — Share #${esc(p.nexusModId)} &amp; Enable`;
+    box.innerHTML = `
+      <div class="unmanaged-banner-info">
+        <strong>💡 Help power community links &amp; update alerts?</strong>
+        <div class="unmanaged-banner-names">
+          ${lead}
+          Would you like Switchyard to share the mod ID, Nexus link, and version number from Watch Folder zips with <code>railroadermods.com</code>?
+          (Auto-confirms after 3 distinct users — Switchyard never contacts Nexus Mods and <code>railroadermods.com</code> never stores raw IPs.)
+        </div>
+      </div>
+      <div class="unmanaged-banner-actions">
+        <button type="button" class="btn btn-primary btn-sm" data-watch-suggest-choice="enable">${primaryLabel}</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-watch-suggest-choice="once">Just Share #${esc(p.nexusModId)} Once</button>
+        <button type="button" class="btn btn-subtle btn-sm" data-watch-suggest-choice="dismiss">No Thanks</button>
+      </div>`;
+    box.classList.remove('hidden');
+  }
+
   function renderWatchPending() {
+    renderWatchSuggestPrompt();
     const box = $('#watch-pending');
     if (!box) return;
     const list = (state.watch && state.watch.pending) || [];
@@ -1866,6 +1935,21 @@
     }
   }
 
+  function externalHostLabel(rawUrl) {
+    try {
+      const host = new URL(rawUrl).hostname.replace(/^www\./i, '').toLowerCase();
+      if (host === 'nexusmods.com') return 'Nexus Mods';
+      return host || 'External';
+    } catch {
+      return 'External';
+    }
+  }
+
+  function externalShortLabel(rawUrl) {
+    const h = externalHostLabel(rawUrl);
+    return h === 'Nexus Mods' ? 'Nexus' : h;
+  }
+
   function renderDiscover() {
     const grid = $('#discover-grid');
     const banner = $('#discover-banner');
@@ -1875,7 +1959,12 @@
     if (state.discover.loading) {
       banner.classList.add('hidden');
       pager.classList.add('hidden');
-      const srcLabel = state.discover.mode === 'site' ? 'railroadermods.com' : 'railroadermods.com & GitHub';
+      const srcLabel =
+        state.discover.mode === 'site'
+          ? 'railroadermods.com'
+          : state.discover.mode === 'external'
+            ? 'external directory links'
+            : 'railroadermods.com & GitHub';
       meta.textContent = `Searching ${srcLabel}...`;
       grid.innerHTML = `<div class="muted" style="grid-column:1/-1;text-align:center;padding:36px;">Searching ${srcLabel}...</div>`;
       return;
@@ -1911,19 +2000,61 @@
     meta.textContent = `${res.totalCount.toLocaleString()} match(es)`;
     const items = res.items || [];
     if (!items.length) {
-      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><div class="empty-ico">⌕</div><h3>No matching repositories found</h3><p>Try a broader keyword or switch to <strong>All Railroader Mods</strong>.</p></div>`;
+      const emptyTitle = state.discover.mode === 'external'
+        ? 'No matching external directory links found'
+        : 'No matching repositories found';
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><div class="empty-ico">⌕</div><h3>${emptyTitle}</h3><p>Try a broader keyword or switch to <strong>All Railroader Mods</strong>.</p></div>`;
       pager.classList.add('hidden');
       return;
     }
 
-    // Re-check registration status against current state.mods so Register buttons flip immediately.
+    // Re-check registration / local install status against current state.mods so buttons flip immediately.
     const registeredMap = new Map();
+    const installedByIdent = new Map();
+    const installedByExternal = new Map();
     for (const m of state.mods) {
       if (m.repoCanonicalUrl) registeredMap.set(m.repoCanonicalUrl.toLowerCase().replace(/\/+$/, ''), m.id);
+      if (m.identifier) installedByIdent.set(m.identifier.toLowerCase().trim(), m.id);
+      if (m.nexusUrl) installedByExternal.set(m.nexusUrl.toLowerCase().replace(/\/+$/, ''), m.id);
+      if (m.externalPageUrl) installedByExternal.set(m.externalPageUrl.toLowerCase().replace(/\/+$/, ''), m.id);
     }
 
     grid.innerHTML = items.map((it) => {
-      const regId = registeredMap.get((it.htmlUrl || '').toLowerCase().replace(/\/+$/, '')) || (it.alreadyRegistered ? it.registeredModId : '');
+      const normUrl = (it.htmlUrl || '').toLowerCase().replace(/\/+$/, '');
+      if (it.externalOnly) {
+        const localId =
+          (it.identifier ? installedByIdent.get(it.identifier.toLowerCase().trim()) : '') ||
+          installedByExternal.get(normUrl) ||
+          (it.alreadyRegistered ? it.registeredModId : '');
+        const hostLabel = externalHostLabel(it.htmlUrl);
+        const actionsHtml = localId
+          ? `<div style="display:flex;gap:6px;align-items:center;">
+               <span class="tag tag-ok">✓ Installed</span>
+               <button class="btn btn-subtle btn-xs" data-discover-open="${esc(localId)}">View</button>
+               <a class="btn btn-secondary btn-xs" href="${esc(it.htmlUrl)}" target="_blank" rel="noopener">↗ Open Page</a>
+             </div>`
+          : `<a class="btn btn-primary btn-xs" href="${esc(it.htmlUrl)}" target="_blank" rel="noopener">↗ Open Page</a>`;
+
+        return `
+          <article class="discover-card">
+            <div class="discover-card-top">
+              <div>
+                <a class="discover-repo-name" href="${esc(it.htmlUrl)}" target="_blank" rel="noopener">${esc(it.name)}</a>
+                ${it.owner ? `<div class="discover-owner">${esc(it.owner)}</div>` : ''}
+              </div>
+              <div style="display:flex;gap:5px;align-items:center;">
+                <span class="tag">External</span>
+              </div>
+            </div>
+            ${it.category ? `<div class="discover-topics"><span class="topic-pill">${esc(it.category)}</span></div>` : ''}
+            <div class="discover-card-actions">
+              <span class="small muted">${esc(hostLabel)}</span>
+              ${actionsHtml}
+            </div>
+          </article>`;
+      }
+
+      const regId = registeredMap.get(normUrl) || (it.alreadyRegistered ? it.registeredModId : '');
       const topicsHtml = (it.topics || []).slice(0, 4).map((t) => `<span class="topic-pill">${esc(t)}</span>`).join('');
       const actionsHtml = regId
         ? `<span class="tag tag-ok">✓ Registered</span><button class="btn btn-subtle btn-xs" data-discover-open="${esc(regId)}">View</button>`
@@ -2059,7 +2190,44 @@
     renderModTable();
   });
 
+  function openSuggestLinkModal(info) {
+    $('#form-suggest-link').reset();
+    $('#suggest-feedback').classList.add('hidden');
+    $('#suggest-mod-name').textContent = info.modName || info.identifier || '—';
+    $('#suggest-mod-id').textContent = info.identifier || '—';
+    $('#suggest-mod-folder').textContent = info.folderName ? `Mods/${info.folderName}` : '—';
+    $('#suggest-hidden-id').value = info.identifier || '';
+    $('#suggest-hidden-name').value = info.modName || '';
+    $('#suggest-hidden-author').value = info.author || '';
+    $('#suggest-hidden-folder').value = info.folderName || '';
+    if (info.repoUrl) {
+      $('#suggest-repo').value = info.repoUrl;
+    }
+    $('#suggest-no-repo').checked = !!info.noRepo;
+    openModal('modal-suggest-link');
+    setTimeout(() => $('#suggest-repo').focus(), 40);
+  }
+
+  function openSuggestForModId(modId) {
+    const m = state.mods.find((x) => x.id === modId);
+    if (!m) return;
+    openSuggestLinkModal({
+      identifier: m.identifier || '',
+      modName: m.displayName || m.name || '',
+      author: m.author || '',
+      folderName: m.installedFolder || '',
+      nexusUrl: m.nexusUrl || '',
+      repoUrl: m.suggestedRepoUrl || '',
+      noRepo: !!m.noGitRepo,
+    });
+  }
+
   $('#mod-tbody').addEventListener('click', (e) => {
+    const sugBtn = e.target.closest('[data-suggest-mod]');
+    if (sugBtn) {
+      openSuggestForModId(sugBtn.dataset.suggestMod);
+      return;
+    }
     const findBtn = e.target.closest('[data-find-local]');
     if (findBtn) {
       runDiscoverDependency(findBtn.dataset.findLocal);
@@ -2199,6 +2367,46 @@
     }
   });
 
+  // Suggest Git Repository Link modal form
+  $('#suggest-repo').addEventListener('input', () => {
+    if ($('#suggest-repo').value.trim() !== '') {
+      $('#suggest-no-repo').checked = false;
+    }
+  });
+  $('#form-suggest-link').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('#btn-submit-suggest');
+    const box = $('#suggest-feedback');
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Submitting...';
+    box.classList.add('hidden');
+    try {
+      const res = await api('/api/repo-map/suggest', {
+        method: 'POST',
+        body: JSON.stringify({
+          identifier: $('#suggest-hidden-id').value.trim(),
+          modName: $('#suggest-hidden-name').value.trim(),
+          author: $('#suggest-hidden-author').value.trim(),
+          folderName: $('#suggest-hidden-folder').value.trim(),
+          repoUrl: $('#suggest-repo').value.trim(),
+          assetFilter: $('#suggest-asset-filter').value.trim(),
+          noRepo: $('#suggest-no-repo').checked,
+          note: $('#suggest-note').value.trim(),
+        }),
+      });
+      closeModal('modal-suggest-link');
+      toast(res.message || 'Suggestion submitted for moderator review. Thank you!', 'success');
+    } catch (err) {
+      box.className = 'probe-box err';
+      box.textContent = '⚠ ' + err.message;
+      box.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  });
+
   // Bulk Import
   $('#btn-run-import').addEventListener('click', async () => {
     const text = $('#import-text').value.trim();
@@ -2255,6 +2463,11 @@
         await refreshMods();
         toast(`Rolled back ${res.displayName} to ${res.installedVersion}`, 'success');
       } catch (err) { toast(err.message, 'error'); }
+      return;
+    }
+    const sugBtn = e.target.closest('[data-suggest-mod]');
+    if (sugBtn) {
+      openSuggestForModId(sugBtn.dataset.suggestMod);
       return;
     }
     const instDepBtn = e.target.closest('[data-install-dep-repo]');
@@ -2389,6 +2602,28 @@
     }
   });
 
+  $('#watch-suggest-prompt').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-watch-suggest-choice]');
+    if (!btn) return;
+    const mode = btn.dataset.watchSuggestChoice;
+    btn.disabled = true;
+    try {
+      const res = await api('/api/watch/suggest-choice', {
+        method: 'POST',
+        body: JSON.stringify({ mode }),
+      });
+      if (res.settings) state.settings = res.settings;
+      if (res.watch) state.watch = res.watch;
+      renderWatchPending();
+      renderWatchStatus();
+      renderSettings();
+      toast(res.message || 'Preference saved.', mode === 'dismiss' ? 'info' : 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+      btn.disabled = false;
+    }
+  });
+
   // Unmanaged folders banner on the Mods view
   $('#unmanaged-banner').addEventListener('click', async (e) => {
     if (e.target.closest('#btn-unmanaged-open')) {
@@ -2479,6 +2714,24 @@
     if (openBtn) {
       switchView('mods');
       openDrawer(openBtn.dataset.detectedOpen);
+      return;
+    }
+    const sugDetBtn = e.target.closest('[data-suggest-detected]');
+    if (sugDetBtn) {
+      const folder = sugDetBtn.dataset.suggestDetected;
+      const item = (state.detected || []).find((x) => x.folderName === folder);
+      if (item) {
+        const info = item.info || {};
+        openSuggestLinkModal({
+          identifier: info.identifier || info.id || '',
+          modName: info.name || item.folderName,
+          author: info.author || '',
+          folderName: item.folderName,
+          nexusUrl: item.nexusUrl || '',
+          repoUrl: item.detectedRepoUrl || '',
+          noRepo: !!item.noGitRepo,
+        });
+      }
       return;
     }
     const manualBtn = e.target.closest('[data-manual-add]');
@@ -2579,6 +2832,7 @@
         watchDir: $('#set-watch-dir').value.trim(),
         watchAutoInstall: $('#set-watch-auto').checked,
         watchDeleteAfterInstall: $('#set-watch-delete').checked,
+        watchAutoSuggestLinks: $('#set-watch-auto-suggest').checked,
         checkOnStartup: $('#set-check-startup').checked,
         maxBackupsPerMod: parseInt($('#set-max-backups').value, 10) || 5,
         githubToken: $('#set-gh-token').value.trim(),

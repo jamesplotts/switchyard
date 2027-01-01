@@ -2,8 +2,10 @@ package manager
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -264,5 +266,185 @@ func TestEnrichDepActionsWithCatalogAndRepoMap(t *testing.T) {
 	}
 	if got[3].Action != "search" {
 		t.Fatalf("unknown dep should fall back to search, got %+v", got[3])
+	}
+}
+
+func TestSubmitRepoMapSuggestion(t *testing.T) {
+	var gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Fatalf("expected POST, got %s", r.Method)
+		}
+		var req RepoMapSuggestionRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode failed: %v", err)
+		}
+		gotBody = req.Identifier + "|" + req.NexusInput
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"ok":true,"message":"Queued for review!"}`))
+	}))
+	defer srv.Close()
+
+	prev := siteSuggestURL
+	siteSuggestURL = srv.URL
+	defer func() { siteSuggestURL = prev }()
+
+	tmp := t.TempDir()
+	store, err := config.OpenStore(tmp, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := New(store)
+
+	if _, err := mgr.SubmitRepoMapSuggestion(context.Background(), RepoMapSuggestionRequest{Identifier: "a/b"}); err == nil {
+		t.Fatal("expected validation error when no link/noRepo provided")
+	}
+
+	msg, err := mgr.SubmitRepoMapSuggestion(context.Background(), RepoMapSuggestionRequest{
+		Identifier: "malidene/mm-vehicles-pack",
+		ModName:    "MM Vehicles Pack",
+		NexusInput: "2123",
+		NoRepo:     true,
+	})
+	if err != nil {
+		t.Fatalf("SubmitRepoMapSuggestion failed: %v", err)
+	}
+	if msg != "Queued for review!" || gotBody != "malidene/mm-vehicles-pack|2123" {
+		t.Fatalf("unexpected response msg=%q body=%q", msg, gotBody)
+	}
+}
+
+func TestExternalDirectoryLinksCatalogAndDiscover(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[
+			{
+				"entryType": "hosted",
+				"slug": "conductor",
+				"identifier": "JamesPlotts.Conductor",
+				"title": "Conductor",
+				"author": "James Plotts",
+				"category": "Operations & Automation",
+				"tagline": "Crew automation",
+				"repo": "https://github.com/jamesplotts/conductor",
+				"version": "1.2.0"
+			},
+			{
+				"entryType": "external",
+				"slug": "",
+				"identifier": "alw/alwengineservicestructures",
+				"title": "ALW Engine Service Structures",
+				"author": "Autism Locomotive Works",
+				"category": "Scenery & Map",
+				"externalUrl": "https://www.nexusmods.com/railroader/mods/2705"
+			},
+			{
+				"entryType": "external",
+				"slug": "",
+				"title": "Alina Test Pack",
+				"author": "Alina Nova",
+				"category": "Industries & Track",
+				"externalUrl": "https://railroader.alinanova.dev/mods/test-pack"
+			},
+			{
+				"entryType": "external",
+				"slug": "",
+				"title": "Invalid Localhost Link",
+				"author": "Bad",
+				"category": "Scenery & Map",
+				"externalUrl": "http://localhost:8080/mod"
+			}
+		]`))
+	}))
+	defer srv.Close()
+
+	prevURL := siteCatalogURL
+	siteCatalogURL = srv.URL
+	t.Cleanup(func() {
+		siteCatalogURL = prevURL
+		siteZips.mu.Lock()
+		siteZips.byRepo, siteZips.bySlug, siteZips.byID, siteZips.external, siteZips.at = nil, nil, nil, nil, time.Time{}
+		siteZips.mu.Unlock()
+	})
+
+	hosted, err := fetchSiteCatalog(context.Background())
+	if err != nil {
+		t.Fatalf("fetchSiteCatalog failed: %v", err)
+	}
+	// External links must not enter the hosted CheckSite slug list or sitePageFor (Rate Mod).
+	if len(hosted) != 1 || hosted[0].Slug != "conductor" {
+		t.Fatalf("expected only hosted mod in CheckSite list, got %+v", hosted)
+	}
+	if slug, page := sitePageFor("", "alw/alwengineservicestructures"); slug != "" || page != "" {
+		t.Fatalf("expected external link not to match sitePageFor, got slug=%q page=%q", slug, page)
+	}
+
+	// SearchSiteCatalog returns both hosted and valid external directory links (skipping invalid localhost URL).
+	all := SearchSiteCatalog(context.Background(), "")
+	if len(all) != 3 {
+		t.Fatalf("expected 3 results in SearchSiteCatalog, got %d: %+v", len(all), all)
+	}
+
+	// SearchExternalCatalog returns only external entries and matches by author & category.
+	extByAuthor := SearchExternalCatalog(context.Background(), "Autism Locomotive")
+	if len(extByAuthor) != 1 {
+		t.Fatalf("expected 1 external match by author, got %+v", extByAuthor)
+	}
+	if !extByAuthor[0].ExternalOnly || extByAuthor[0].Description != "" || extByAuthor[0].Category != "Scenery & Map" || extByAuthor[0].HTMLURL != "https://www.nexusmods.com/railroader/mods/2705" {
+		t.Fatalf("unexpected external SearchResult: %+v", extByAuthor[0])
+	}
+	extByCat := SearchExternalCatalog(context.Background(), "Scenery")
+	if len(extByCat) != 1 {
+		t.Fatalf("expected 1 external match by category, got %+v", extByCat)
+	}
+
+	// DiscoverGitHub(mode="external") should mark locally installed mods via Identifier or NexusURL.
+	tmp := t.TempDir()
+	store, err := config.OpenStore(filepath.Join(tmp, "data"), filepath.Join(tmp, "Mods"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertMod(config.ModSource{
+		ID:               "local-alw",
+		Provider:         "local",
+		Name:             "ALW Engine Service Structures",
+		Identifier:       "alw/alwengineservicestructures",
+		InstalledVersion: "1.0.0",
+		InstalledFolder:  "alwengineservicestructures",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertMod(config.ModSource{
+		ID:               "local-alina",
+		Provider:         "local",
+		Name:             "Alina Test Pack",
+		ExternalPageURL:  "https://railroader.alinanova.dev/mods/test-pack",
+		InstalledVersion: "1.0.0",
+		InstalledFolder:  "AlinaTestPack",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := New(store)
+	views := mgr.ListModViews()
+	for _, v := range views {
+		if v.ID == "local-alina" && v.ExternalPageURL != "https://railroader.alinanova.dev/mods/test-pack" {
+			t.Fatalf("expected ExternalPageURL for non-Nexus mod, got %+v", v)
+		}
+		if v.ID == "local-alw" && v.ExternalPageURL != "https://www.nexusmods.com/railroader/mods/2705" {
+			t.Fatalf("expected ExternalPageURL from external directory match, got %+v", v)
+		}
+	}
+	resp, err := mgr.DiscoverGitHub(context.Background(), "", "external", "", 1)
+	if err != nil {
+		t.Fatalf("DiscoverGitHub(external) failed: %v", err)
+	}
+	if resp.TotalCount != 2 || len(resp.Items) != 2 {
+		t.Fatalf("expected 2 external items, got %+v", resp)
+	}
+	for _, it := range resp.Items {
+		if !it.AlreadyRegistered || it.RegisteredModID == "" {
+			t.Fatalf("expected both external items (Nexus by id + Alina by url) to match locally installed mods, got %+v", it)
+		}
 	}
 }

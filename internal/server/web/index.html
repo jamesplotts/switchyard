@@ -106,6 +106,7 @@
 
         <div id="site-news" class="site-news hidden"></div>
         <div id="watch-pending" class="watch-pending hidden"></div>
+        <div id="watch-suggest-prompt" class="unmanaged-banner hidden"></div>
         <div id="unmanaged-banner" class="unmanaged-banner hidden"></div>
         <div id="link-promo" class="link-card hidden"></div>
 
@@ -206,6 +207,7 @@
           <div class="filter-pills" id="discover-modes">
             <button type="button" class="pill active" data-mode="all">All Railroader Mods</button>
             <button type="button" class="pill" data-mode="site">railroadermods.com</button>
+            <button type="button" class="pill" data-mode="external">External Links</button>
             <button type="button" class="pill" data-mode="mow">Railroader 0.6 / MoW</button>
             <button type="button" class="pill" data-mode="topic">Topic: railroader-mod</button>
           </div>
@@ -369,6 +371,12 @@
                 <span>Delete the downloaded <code>.zip</code> file after a successful install</span>
               </label>
             </div>
+            <div class="field-row mt-8">
+              <label class="checkbox-label">
+                <input type="checkbox" id="set-watch-auto-suggest" />
+                <span>Share Nexus mod IDs &amp; version numbers from Watch Folder zips with <code>railroadermods.com</code> (helps auto-confirm links &amp; update alerts; never contacts Nexus Mods and never stores raw IPs)</span>
+              </label>
+            </div>
             <div id="watch-status-line" class="small muted mono mt-12 mb-12">Watch folder not configured.</div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
               <button type="button" class="btn btn-secondary btn-sm" id="btn-watch-scan">↻ Scan Existing Zips</button>
@@ -501,6 +509,56 @@
         <button type="button" class="btn btn-subtle" data-close="modal-import">Close</button>
         <button type="button" class="btn btn-primary" id="btn-run-import">Import Repositories</button>
       </div>
+    </div>
+  </div>
+
+  <!-- SUGGEST COMMUNITY LINK MODAL (GitHub / GitLab / Codeberg) -->
+  <div class="modal-backdrop hidden" id="modal-suggest-link">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>Suggest Git Repository Link</h2>
+        <button class="icon-btn" data-close="modal-suggest-link">✕</button>
+      </div>
+      <form id="form-suggest-link">
+        <div class="modal-body">
+          <p class="hint mb-12">Know the GitHub, GitLab, or Codeberg repo for this mod? Submit it to <strong>railroadermods.com</strong> moderators — once approved, every Switchyard user gets 1-click tracking automatically.</p>
+          <div class="kv-grid mb-12">
+            <span class="muted">Mod</span><span id="suggest-mod-name" class="strong">—</span>
+            <span class="muted">Identifier</span><span id="suggest-mod-id" class="mono small">—</span>
+            <span class="muted">Folder</span><span id="suggest-mod-folder" class="mono small">—</span>
+          </div>
+          <input type="hidden" id="suggest-hidden-id" />
+          <input type="hidden" id="suggest-hidden-name" />
+          <input type="hidden" id="suggest-hidden-author" />
+          <input type="hidden" id="suggest-hidden-folder" />
+
+          <div class="field">
+            <label for="suggest-repo">GitHub / GitLab / Codeberg Repo URL</label>
+            <input type="text" id="suggest-repo" placeholder="https://github.com/author/mod-repo" autocomplete="off" />
+          </div>
+
+          <div class="field">
+            <label for="suggest-asset-filter">Release Asset Filter (optional, for multi-mod repos)</label>
+            <input type="text" id="suggest-asset-filter" placeholder="e.g. *goto*.zip" autocomplete="off" />
+          </div>
+
+          <label class="checkbox-label mb-12">
+            <input type="checkbox" id="suggest-no-repo" />
+            <span>This mod has no public Git repo (manual / zip only)</span>
+          </label>
+
+          <div class="field">
+            <label for="suggest-note">Note for moderators (optional)</label>
+            <input type="text" id="suggest-note" placeholder="e.g. Official author repository" autocomplete="off" />
+          </div>
+
+          <div id="suggest-feedback" class="probe-box hidden"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-subtle" data-close="modal-suggest-link">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-submit-suggest">Submit Suggestion</button>
+        </div>
+      </form>
     </div>
   </div>
 

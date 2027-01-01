@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// SearchResult describes a GitHub repository returned by Discovery or Dependency search.
+// SearchResult describes a GitHub repository or external directory link returned by Discovery or Dependency search.
 type SearchResult struct {
 	FullName          string   `json:"fullName"`
 	Owner             string   `json:"owner"`
@@ -21,6 +21,9 @@ type SearchResult struct {
 	Topics            []string `json:"topics,omitempty"`
 	Archived          bool     `json:"archived,omitempty"`
 	MatchPath         string   `json:"matchPath,omitempty"`
+	ExternalOnly      bool     `json:"externalOnly,omitempty"`
+	Category          string   `json:"category,omitempty"`
+	Identifier        string   `json:"identifier,omitempty"`
 	AlreadyRegistered bool     `json:"alreadyRegistered"`
 	RegisteredModID   string   `json:"registeredModId,omitempty"`
 }
