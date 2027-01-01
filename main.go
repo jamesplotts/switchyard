@@ -29,7 +29,7 @@ import (
 	"switchyard/internal/server"
 )
 
-var version = "0.7.11"
+var version = "0.7.12"
 
 func main() {
 	manager.CleanupOldSelfUpdate()

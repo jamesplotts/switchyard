@@ -431,6 +431,7 @@ func (s *Server) handleRollbackMod(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDetected(w http.ResponseWriter, r *http.Request) {
+	s.mgr.EnsureSiteCatalog(r.Context())
 	mods, err := s.mgr.ScanInstalledMods()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -450,6 +451,7 @@ func (s *Server) handleImportDetected(w http.ResponseWriter, r *http.Request) {
 	_ = decodeJSON(r, &body)
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
+	s.mgr.EnsureSiteCatalog(ctx)
 	res, err := s.mgr.ImportFromModsFolder(ctx, body.IncludeLocal, body.FolderName)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

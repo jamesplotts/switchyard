@@ -187,6 +187,7 @@
           if (state.activeView === 'logs') renderLogs();
         } else if (ev.type === 'state_changed') {
           refreshMods();
+          if (state.activeView === 'detected') loadDetected();
         }
       } catch (_) {}
     };
@@ -428,7 +429,11 @@
       // Release meta
       const sizeStr = formatBytes(m.latestAssetSize);
       const releaseMeta = isLocal
-        ? `<div class="small muted">Local install</div><div class="small muted">Link repo for updates</div>`
+        ? (m.suggestedRepoUrl
+            ? `<div class="small muted">Local install</div><div class="small text-amber">Found on railroadermods.com</div>`
+            : m.noGitRepo
+              ? `<div class="small muted">Manual / zip only</div><div class="small muted">No public Git repo</div>`
+              : `<div class="small muted">Local install</div><div class="small muted">Link repo for updates</div>`)
         : `<div class="small">${esc(formatDate(m.latestPublishedAt))}</div>
            <div class="small muted mono">${esc(sizeStr || (m.latestIsSourceZip ? 'source zip' : '—'))}</div>`;
 
@@ -438,6 +443,12 @@
         primaryBtn = `<button class="btn btn-secondary btn-sm" disabled>Working...</button>`;
       } else if (isLocal && !m.installedVersion) {
         primaryBtn = `<button class="btn btn-danger btn-sm" data-act="remove" data-id="${esc(m.id)}" title="Remove this uninstalled mod from Switchyard">✕ Remove</button>`;
+      } else if (isLocal && m.suggestedRepoUrl) {
+        primaryBtn = `<button class="btn btn-accent btn-sm" data-act="link-suggested" data-id="${esc(m.id)}" title="Link to ${esc(m.suggestedRepoUrl)} (found on railroadermods.com)">⚡ Link Repo</button>`;
+      } else if (isLocal && m.noGitRepo) {
+        primaryBtn = m.nexusUrl
+          ? `<a class="btn btn-subtle btn-sm" href="${esc(m.nexusUrl)}" target="_blank" rel="noopener" title="Open mod page on Nexus Mods in your browser">↗ Nexus</a>`
+          : '';
       } else if (isLocal) {
         primaryBtn = `<button class="btn btn-secondary btn-sm" data-act="details" data-id="${esc(m.id)}">+ Link Repo</button>`;
       } else if (!m.installedVersion) {
@@ -457,6 +468,10 @@
 
       const rateChipHtml = m.siteUrl
         ? `<a class="rate-chip" href="${esc(m.siteUrl)}#ratings" target="_blank" rel="noopener" title="Rate this mod on railroadermods.com">★ Rate Mod</a>`
+        : '';
+
+      const nexusChipHtml = (m.nexusUrl && !m.siteUrl)
+        ? `<a class="nexus-chip" href="${esc(m.nexusUrl)}" target="_blank" rel="noopener" title="View mod on Nexus Mods in your browser">↗ Nexus</a>`
         : '';
 
       const rightExtraBtn = isLocal
@@ -482,6 +497,7 @@
             <div class="mod-sub-row">
               ${repoChipHtml}
               ${rateChipHtml}
+              ${nexusChipHtml}
               ${m.author ? `<span>by ${esc(m.author)}</span>` : ''}
               ${m.installedFolder ? `<span class="mono muted">Mods/${esc(m.installedFolder)}</span>` : ''}
             </div>
@@ -550,19 +566,42 @@
         : `<span class="tag tag-dll">Unmanaged</span>`;
 
       let action = '';
+      let suggestionHtml = '';
       if (m.managedBy) {
         action = `<button class="btn btn-subtle btn-sm" data-detected-open="${esc(m.managedBy)}">View in Mods</button>`;
       } else if (m.canRegisterRepo && m.detectedRepoUrl) {
+        const btnLabel = m.suggestedFromSite ? '⚡ Link &amp; Track' : '+ Track Git Repo';
+        const btnTitle = m.suggestedFromSite
+          ? `Found on railroadermods.com — link and track ${m.detectedRepoUrl}`
+          : `Track updates from ${m.detectedRepoUrl}`;
+        if (m.suggestedFromSite) {
+          const shortRepo = m.detectedRepoUrl.replace(/^https?:\/\//, '');
+          const siteLink = m.suggestedSiteUrl
+            ? `<a href="${esc(m.suggestedSiteUrl)}" target="_blank" rel="noopener">railroadermods.com</a>`
+            : 'railroadermods.com';
+          suggestionHtml = `<div class="small text-amber" style="margin-top:2px;">Found on ${siteLink} → <span class="mono">${esc(shortRepo)}</span></div>`;
+        }
+        if (m.nexusUrl) {
+          suggestionHtml += `<div class="small" style="margin-top:2px;"><a href="${esc(m.nexusUrl)}" target="_blank" rel="noopener">↗ View on Nexus</a></div>`;
+        }
         action = `
           <div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;">
-            <button class="btn btn-primary btn-sm" data-register-url="${esc(m.detectedRepoUrl)}">+ Track Git Repo</button>
+            <button class="btn btn-primary btn-sm" data-register-url="${esc(m.detectedRepoUrl)}" data-register-filter="${esc(m.suggestedAssetFilter || '')}" title="${esc(btnTitle)}">${btnLabel}</button>
             <button class="btn btn-danger btn-sm" data-delete-detected="${esc(m.folderName)}" title="Delete this folder from Railroader/Mods">✕ Delete</button>
           </div>`;
       } else {
+        if (m.suggestedSiteUrl) {
+          suggestionHtml = `<div class="small text-amber" style="margin-top:2px;">Listed on <a href="${esc(m.suggestedSiteUrl)}" target="_blank" rel="noopener">railroadermods.com</a></div>`;
+        } else if (m.noGitRepo) {
+          suggestionHtml = `<div class="small muted" style="margin-top:2px;">Manual / zip only (no Git repo)</div>`;
+        }
+        if (m.nexusUrl) {
+          suggestionHtml += `<div class="small" style="margin-top:2px;"><a href="${esc(m.nexusUrl)}" target="_blank" rel="noopener">↗ View on Nexus</a></div>`;
+        }
         action = `
           <div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;">
             <button class="btn btn-secondary btn-sm" data-import-local="${esc(m.folderName)}">+ Import Local</button>
-            <button class="btn btn-subtle btn-sm" data-manual-add="${esc(info.name || m.folderName)}">+ Link Repo...</button>
+            ${m.noGitRepo ? '' : `<button class="btn btn-subtle btn-sm" data-manual-add="${esc(info.name || m.folderName)}">+ Link Repo...</button>`}
             <button class="btn btn-danger btn-sm" data-delete-detected="${esc(m.folderName)}" title="Delete this folder from Railroader/Mods">✕ Delete</button>
           </div>`;
       }
@@ -572,6 +611,7 @@
           <td>
             <div class="mod-name">${esc(info.name || m.folderName)}</div>
             <div class="small muted mono">Mods/${esc(m.folderName)}</div>
+            ${suggestionHtml}
           </td>
           <td class="mono small muted">${esc(info.identifier || info.id || '—')}</td>
           <td class="mono">${esc(info.version || '—')}</td>
@@ -756,6 +796,9 @@
     const rateBtn = m.siteUrl
       ? `<a class="btn btn-secondary btn-sm" href="${esc(m.siteUrl)}#ratings" target="_blank" rel="noopener" title="Rate this mod on railroadermods.com">★ Rate Mod</a>`
       : '';
+    const nexusBtn = m.nexusUrl
+      ? `<a class="btn btn-secondary btn-sm" href="${esc(m.nexusUrl)}" target="_blank" rel="noopener" title="Open mod page on Nexus Mods in your browser">↗ View on Nexus</a>`
+      : '';
     const quickRemoveBtn = !m.installedVersion
       ? `<button class="btn btn-danger btn-sm" data-remove-mod="${esc(m.id)}" data-delete-files="false">✕ Remove from Switchyard</button>`
       : '';
@@ -763,6 +806,7 @@
       ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
            <button class="btn btn-secondary btn-sm" data-find-dep="${esc(m.identifier || m.displayName)}">⌕ Find on GitHub</button>
            ${rateBtn}
+           ${nexusBtn}
            ${m.installPath ? `<button class="btn btn-subtle btn-sm" data-open-path="${esc(m.installPath)}">📂 Open Folder</button>` : ''}
            ${quickRemoveBtn}
          </div>`
@@ -771,6 +815,7 @@
            <a class="btn btn-secondary btn-sm" href="${esc(m.repoCanonicalUrl)}" target="_blank" rel="noopener">↗ Open Repo</a>
            ${m.latestReleaseUrl ? `<a class="btn btn-secondary btn-sm" href="${esc(m.latestReleaseUrl)}" target="_blank" rel="noopener">↗ Release Page</a>` : ''}
            ${rateBtn}
+           ${nexusBtn}
            ${m.installPath ? `<button class="btn btn-subtle btn-sm" data-open-path="${esc(m.installPath)}">📂 Open Folder</button>` : ''}
            ${quickRemoveBtn}
          </div>`;
@@ -778,10 +823,14 @@
     const linkRepoSection = isLocal
       ? `<div class="drawer-section">
            <h3>Link a Git Repository for Automatic Updates</h3>
-           <p class="hint mb-12">This mod was imported locally from <code>Mods/${esc(m.installedFolder)}</code>. Paste its GitHub, GitLab, or Codeberg URL to enable automatic update checks and 1-click updates.</p>
+           ${m.suggestedRepoUrl
+             ? `<p class="hint mb-12"><strong class="text-amber">Found on railroadermods.com:</strong> We matched this mod to <code>${esc(m.suggestedRepoUrl)}</code>. Click <strong>Link Repo</strong> below to enable automatic update checks and 1-click updates.</p>`
+             : m.noGitRepo
+               ? `<p class="hint mb-12">This mod is listed as <strong>manual / zip-only (no public Git repo)</strong> in the railroadermods.com index. Drop new zips into your Watch Folder to update it, or paste a Git URL below if the author publishes one later.</p>`
+               : `<p class="hint mb-12">This mod was imported locally from <code>Mods/${esc(m.installedFolder)}</code>. Paste its GitHub, GitLab, or Codeberg URL to enable automatic update checks and 1-click updates.</p>`}
            <form id="form-link-repo" data-mod-id="${esc(m.id)}">
              <div class="input-with-btn">
-               <input type="text" name="repoUrl" required placeholder="https://github.com/author/mod-repo or author/repo" autocomplete="off" />
+               <input type="text" name="repoUrl" required value="${esc(m.suggestedRepoUrl || '')}" placeholder="https://github.com/author/mod-repo or author/repo" autocomplete="off" />
                <button type="submit" class="btn btn-primary btn-sm">Link Repo</button>
              </div>
            </form>
@@ -1524,6 +1573,18 @@
         await refreshMods();
         loadDetected();
         toast(`Disabled ${res.displayName}`, 'info');
+      } else if (act === 'link-suggested') {
+        if (!mod || !mod.suggestedRepoUrl) return;
+        const res = await api(`/api/mods/${encodeURIComponent(id)}/link-repo`, {
+          method: 'POST',
+          body: JSON.stringify({
+            repoUrl: mod.suggestedRepoUrl,
+            assetFilter: mod.suggestedAssetFilter || '',
+          }),
+        });
+        await refreshMods();
+        loadDetected();
+        toast(`Linked ${res.displayName} to ${res.repoDisplayPath}!`, 'success');
       } else if (act === 'remove') {
         const name = mod ? mod.displayName : 'this mod';
         if (!confirm(`Remove "${name}" from Switchyard?`)) {
@@ -2359,7 +2420,11 @@
       try {
         const res = await api('/api/mods', {
           method: 'POST',
-          body: JSON.stringify({ repoUrl: regBtn.dataset.registerUrl, installNow: false }),
+          body: JSON.stringify({
+            repoUrl: regBtn.dataset.registerUrl,
+            assetFilter: regBtn.dataset.registerFilter || '',
+            installNow: false,
+          }),
         });
         await refreshMods();
         await loadDetected();

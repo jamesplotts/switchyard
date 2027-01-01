@@ -40,6 +40,10 @@ type ModView struct {
 	ResolvedProvider     string                   `json:"resolvedProvider"`
 	SiteSlug             string                   `json:"siteSlug,omitempty"`
 	SiteURL              string                   `json:"siteUrl,omitempty"`
+	SuggestedRepoURL     string                   `json:"suggestedRepoUrl,omitempty"`
+	SuggestedAssetFilter string                   `json:"suggestedAssetFilter,omitempty"`
+	NoGitRepo            bool                     `json:"noGitRepo,omitempty"`
+	NexusURL             string                   `json:"nexusUrl,omitempty"`
 	InstallPath          string                   `json:"installPath,omitempty"`
 	DependenciesStatus   []modinfo.DepStatus      `json:"dependenciesStatus,omitempty"`
 	OptionalDepsStatus   []modinfo.DepStatus      `json:"optionalDepsStatus,omitempty"`
@@ -493,6 +497,46 @@ func (m *Manager) buildOneView(
 
 	backups, _ := installer.ListBackups(m.store.BackupsDir(), mod.ID)
 	siteSlug, siteURL := sitePageFor(canonicalURL, mod.Identifier)
+	suggestedRepoURL := ""
+	suggestedAssetFilter := ""
+	noGitRepo := false
+	nexusURL := ""
+
+	if isLocal {
+		if sm, ok := siteMatchMod(mod.Identifier, mod.InstalledFolder, mod.Name); ok {
+			if siteSlug == "" {
+				siteSlug, siteURL = sm.Slug, sm.URL
+			}
+			if strings.TrimSpace(sm.Repo) != "" {
+				if sref, err := forge.ParseRepoURL(sm.Repo, forge.ProviderAuto); err == nil && sref.Provider != forge.ProviderGit {
+					suggestedRepoURL = sref.CanonicalURL
+				}
+			}
+		}
+	}
+	if entry, ok := repoMapMatch(mod.Identifier, mod.InstalledFolder); ok {
+		if isLocal && suggestedRepoURL == "" {
+			if entry.Repo != "" {
+				if sref, err := forge.ParseRepoURL(entry.Repo, forge.ProviderAuto); err == nil && sref.Provider != forge.ProviderGit {
+					suggestedRepoURL = sref.CanonicalURL
+					suggestedAssetFilter = entry.AssetFilter
+				}
+			} else if entry.NoRepo {
+				noGitRepo = true
+			}
+		}
+		if entry.NexusURL != "" {
+			nexusURL = entry.NexusURL
+		}
+	}
+	if nexusURL == "" {
+		// Fall back to a Nexus URL declared directly in the user's local Info.json.
+		if im, ok := byFolder[strings.ToLower(mod.InstalledFolder)]; ok && isNexusPageURL(im.Info.URL) {
+			nexusURL = strings.TrimSpace(im.Info.URL)
+		} else if im, ok := byID[strings.ToLower(mod.Identifier)]; ok && isNexusPageURL(im.Info.URL) {
+			nexusURL = strings.TrimSpace(im.Info.URL)
+		}
+	}
 
 	return ModView{
 		ModSource:            mod,
@@ -504,6 +548,10 @@ func (m *Manager) buildOneView(
 		ResolvedProvider:     resolvedProv,
 		SiteSlug:             siteSlug,
 		SiteURL:              siteURL,
+		SuggestedRepoURL:     suggestedRepoURL,
+		SuggestedAssetFilter: suggestedAssetFilter,
+		NoGitRepo:            noGitRepo,
+		NexusURL:             nexusURL,
 		InstallPath:          installPath,
 		DependenciesStatus:   depsStatus,
 		OptionalDepsStatus:   optStatus,
@@ -1328,8 +1376,13 @@ func (m *Manager) RestoreBackup(id, backupID string) (*ModView, error) {
 // DetectedModView adds registerability metadata to a scanned mod from Railroader's Mods folder.
 type DetectedModView struct {
 	modinfo.InstalledMod
-	CanRegisterRepo bool   `json:"canRegisterRepo"`
-	DetectedRepoURL string `json:"detectedRepoUrl,omitempty"`
+	CanRegisterRepo      bool   `json:"canRegisterRepo"`
+	DetectedRepoURL      string `json:"detectedRepoUrl,omitempty"`
+	SuggestedAssetFilter string `json:"suggestedAssetFilter,omitempty"`
+	SuggestedSiteURL     string `json:"suggestedSiteUrl,omitempty"`
+	SuggestedFromSite    bool   `json:"suggestedFromSite,omitempty"`
+	NoGitRepo            bool   `json:"noGitRepo,omitempty"`
+	NexusURL             string `json:"nexusUrl,omitempty"`
 }
 
 // ScanInstalledMods returns all mods currently present in Railroader's Mods folder.
@@ -1358,10 +1411,43 @@ func (m *Manager) ScanInstalledMods() ([]DetectedModView, error) {
 			im.ManagedBy = id
 		}
 		dv := DetectedModView{InstalledMod: im}
-		if im.ManagedBy == "" && strings.TrimSpace(im.Info.URL) != "" {
-			if ref, err := forge.ParseRepoURL(im.Info.URL, forge.ProviderAuto); err == nil && ref.Provider != forge.ProviderGit {
-				dv.CanRegisterRepo = true
-				dv.DetectedRepoURL = ref.CanonicalURL
+		if im.ManagedBy == "" {
+			if strings.TrimSpace(im.Info.URL) != "" {
+				if ref, err := forge.ParseRepoURL(im.Info.URL, forge.ProviderAuto); err == nil && ref.Provider != forge.ProviderGit {
+					dv.CanRegisterRepo = true
+					dv.DetectedRepoURL = ref.CanonicalURL
+				} else if isNexusPageURL(im.Info.URL) {
+					dv.NexusURL = strings.TrimSpace(im.Info.URL)
+				}
+			}
+			if !dv.CanRegisterRepo {
+				if sm, ok := siteMatchMod(im.Info.EffectiveID(), im.FolderName, im.Info.Name); ok {
+					dv.SuggestedSiteURL = sm.URL
+					if strings.TrimSpace(sm.Repo) != "" {
+						if ref, err := forge.ParseRepoURL(sm.Repo, forge.ProviderAuto); err == nil && ref.Provider != forge.ProviderGit {
+							dv.CanRegisterRepo = true
+							dv.DetectedRepoURL = ref.CanonicalURL
+							dv.SuggestedFromSite = true
+						}
+					}
+				}
+			}
+			if entry, ok := repoMapMatch(im.Info.EffectiveID(), im.FolderName); ok {
+				if !dv.CanRegisterRepo {
+					if entry.Repo != "" {
+						if ref, err := forge.ParseRepoURL(entry.Repo, forge.ProviderAuto); err == nil && ref.Provider != forge.ProviderGit {
+							dv.CanRegisterRepo = true
+							dv.DetectedRepoURL = ref.CanonicalURL
+							dv.SuggestedAssetFilter = entry.AssetFilter
+							dv.SuggestedFromSite = true
+						}
+					} else if entry.NoRepo {
+						dv.NoGitRepo = true
+					}
+				}
+				if entry.NexusURL != "" {
+					dv.NexusURL = entry.NexusURL
+				}
 			}
 		}
 		out = append(out, dv)
@@ -1447,8 +1533,9 @@ func (m *Manager) ImportFromModsFolder(ctx context.Context, includeLocal bool, s
 		// If Info.json declares a supported Git repository URL, register and track it directly.
 		if dm.CanRegisterRepo && dm.DetectedRepoURL != "" {
 			_, err := m.RegisterMod(ctx, RegisterRequest{
-				RepoURL:    dm.DetectedRepoURL,
-				InstallNow: false,
+				RepoURL:     dm.DetectedRepoURL,
+				AssetFilter: dm.SuggestedAssetFilter,
+				InstallNow:  false,
 			})
 			if err != nil {
 				if strings.Contains(err.Error(), "already registered") {

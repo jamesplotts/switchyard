@@ -30,6 +30,7 @@ const (
 
 var (
 	siteCatalogURL = "https://railroadermods.com/mods.json"
+	siteRepoMapURL = "https://railroadermods.com/repo-map.json"
 	siteHintURL    = "https://railroadermods.com/api/v1/mods/"
 )
 
@@ -153,6 +154,7 @@ func normRepo(u string) string {
 // CheckSite reads the railroadermods.com mod list and records which mods are new
 // since the last check. The first check only remembers the list.
 func (m *Manager) CheckSite(ctx context.Context) {
+	_ = fetchRepoMap(ctx)
 	mods, err := fetchSiteCatalog(ctx)
 	if err != nil {
 		m.logEvent("warn", "", "Couldn't read the railroadermods.com mod list: "+err.Error())
@@ -301,23 +303,217 @@ var siteZips struct {
 	at     time.Time
 }
 
-// StartSiteCatalogWarmup fetches the railroadermods.com catalog in the background
-// on startup so mods hosted on railroadermods.com immediately get their site links
-// (e.g. "Rate Mod") even if Check All on startup is turned off.
+// RepoMapEntry is a curated railroadermods.com/repo-map.json record mapping
+// third-party/Nexus mod identifiers to known Git repos (or noRepo: true) and
+// passive Nexus links. Switchyard never contacts NexusMods directly.
+type RepoMapEntry struct {
+	Identifier  string   `json:"identifier"`
+	Folders     []string `json:"folders,omitempty"`
+	Name        string   `json:"name,omitempty"`
+	Author      string   `json:"author,omitempty"`
+	Repo        string   `json:"repo,omitempty"`
+	AssetFilter string   `json:"assetFilter,omitempty"`
+	NoRepo      bool     `json:"noRepo,omitempty"`
+	NexusURL    string   `json:"nexusUrl,omitempty"`
+	Note        string   `json:"note,omitempty"`
+}
+
+var siteRepoMap struct {
+	mu       sync.Mutex
+	byID     map[string]RepoMapEntry
+	byFolder map[string]RepoMapEntry
+	at       time.Time
+}
+
+func fetchRepoMap(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", siteRepoMapURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "Switchyard-Railroader-ModManager/1.0")
+	resp, err := siteClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var raw []RepoMapEntry
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		return err
+	}
+	byID := make(map[string]RepoMapEntry, len(raw))
+	byFolder := make(map[string]RepoMapEntry, len(raw))
+	for _, e := range raw {
+		e.Identifier = strings.TrimSpace(e.Identifier)
+		e.Repo = strings.TrimSpace(e.Repo)
+		e.AssetFilter = strings.TrimSpace(e.AssetFilter)
+		e.NexusURL = strings.TrimSpace(e.NexusURL)
+		if e.NexusURL != "" && !isNexusPageURL(e.NexusURL) {
+			e.NexusURL = ""
+		}
+		if e.Identifier != "" {
+			byID[strings.ToLower(e.Identifier)] = e
+		}
+		for _, f := range e.Folders {
+			if fl := strings.ToLower(strings.TrimSpace(f)); fl != "" {
+				byFolder[fl] = e
+			}
+		}
+	}
+	siteRepoMap.mu.Lock()
+	siteRepoMap.byID = byID
+	siteRepoMap.byFolder = byFolder
+	siteRepoMap.at = time.Now()
+	siteRepoMap.mu.Unlock()
+	return nil
+}
+
+func repoMapMatch(identifier, folderName string) (RepoMapEntry, bool) {
+	siteRepoMap.mu.Lock()
+	defer siteRepoMap.mu.Unlock()
+	if id := strings.ToLower(strings.TrimSpace(identifier)); id != "" && siteRepoMap.byID != nil {
+		if e, ok := siteRepoMap.byID[id]; ok {
+			return e, true
+		}
+	}
+	if fl := strings.ToLower(strings.TrimSpace(folderName)); fl != "" && siteRepoMap.byFolder != nil {
+		if e, ok := siteRepoMap.byFolder[fl]; ok && compatibleModAuthors(identifier, e.Identifier) {
+			return e, true
+		}
+	}
+	return RepoMapEntry{}, false
+}
+
+// isNexusPageURL validates that u is a clean https://(www.)nexusmods.com/... page link.
+// Switchyard never sends requests to NexusMods; this URL is only rendered as a passive
+// external hyperlink for the user to open in their browser.
+func isNexusPageURL(u string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(u))
+	if err != nil {
+		return false
+	}
+	if parsed.Scheme != "https" && parsed.Scheme != "http" {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	return host == "nexusmods.com" || host == "www.nexusmods.com"
+}
+
+// StartSiteCatalogWarmup fetches the railroadermods.com catalog and repo-map index
+// in the background on startup so mods get their site links, suggestions, and Nexus
+// links even if Check All on startup is turned off.
 func (m *Manager) StartSiteCatalogWarmup(ctx context.Context) {
 	go func() {
-		siteZips.mu.Lock()
-		ready := siteZips.bySlug != nil && time.Since(siteZips.at) <= 10*time.Minute
-		siteZips.mu.Unlock()
-		if ready {
-			return
-		}
 		reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		if _, err := fetchSiteCatalog(reqCtx); err == nil {
+		changed := false
+
+		siteZips.mu.Lock()
+		catReady := siteZips.bySlug != nil && time.Since(siteZips.at) <= 10*time.Minute
+		siteZips.mu.Unlock()
+		if !catReady {
+			if _, err := fetchSiteCatalog(reqCtx); err == nil {
+				changed = true
+			}
+		}
+
+		siteRepoMap.mu.Lock()
+		mapReady := siteRepoMap.byID != nil && time.Since(siteRepoMap.at) <= 10*time.Minute
+		siteRepoMap.mu.Unlock()
+		if !mapReady {
+			if err := fetchRepoMap(reqCtx); err == nil {
+				changed = true
+			}
+		}
+
+		if changed {
 			m.notifyChanged("")
 		}
 	}()
+}
+
+// EnsureSiteCatalog populates the railroadermods.com catalog and repo-map caches if
+// they haven't been loaded yet or are stale, using a short timeout so callers remain
+// responsive offline.
+func (m *Manager) EnsureSiteCatalog(ctx context.Context) {
+	siteZips.mu.Lock()
+	catFresh := siteZips.bySlug != nil && time.Since(siteZips.at) <= 10*time.Minute
+	siteZips.mu.Unlock()
+
+	siteRepoMap.mu.Lock()
+	mapFresh := siteRepoMap.byID != nil && time.Since(siteRepoMap.at) <= 10*time.Minute
+	siteRepoMap.mu.Unlock()
+
+	if catFresh && mapFresh {
+		return
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if !catFresh {
+		_, _ = fetchSiteCatalog(reqCtx)
+	}
+	if !mapFresh {
+		_ = fetchRepoMap(reqCtx)
+	}
+}
+
+func modAuthorPrefix(identifier string) string {
+	id := strings.ToLower(strings.TrimSpace(identifier))
+	if i := strings.IndexByte(id, '/'); i > 0 {
+		return id[:i]
+	}
+	if i := strings.IndexByte(id, '.'); i > 0 {
+		return id[:i]
+	}
+	return ""
+}
+
+func compatibleModAuthors(idA, idB string) bool {
+	a, b := modAuthorPrefix(idA), modAuthorPrefix(idB)
+	return a == "" || b == "" || a == b
+}
+
+// siteMatchMod looks up a mod in the cached railroadermods.com catalog by exact
+// identifier first, then by slug/folder name or exact title (guarding against
+// author mismatches when both identifiers carry an author prefix).
+func siteMatchMod(identifier, folderName, name string) (config.SiteMod, bool) {
+	siteZips.mu.Lock()
+	defer siteZips.mu.Unlock()
+	if len(siteZips.bySlug) == 0 && len(siteZips.byID) == 0 {
+		return config.SiteMod{}, false
+	}
+	if id := strings.ToLower(strings.TrimSpace(identifier)); id != "" && siteZips.byID != nil {
+		if sm, ok := siteZips.byID[id]; ok && sm.Slug != "" {
+			if sm.URL == "" {
+				sm.URL = siteModPage + sm.Slug
+			}
+			return sm, true
+		}
+	}
+	if folder := strings.ToLower(strings.TrimSpace(folderName)); folder != "" && siteZips.bySlug != nil {
+		if sm, ok := siteZips.bySlug[folder]; ok && sm.Slug != "" && compatibleModAuthors(identifier, sm.Identifier) {
+			if sm.URL == "" {
+				sm.URL = siteModPage + sm.Slug
+			}
+			return sm, true
+		}
+	}
+	if want := strings.TrimSpace(name); want != "" && siteZips.bySlug != nil {
+		for _, sm := range siteZips.bySlug {
+			if strings.EqualFold(strings.TrimSpace(sm.Title), want) && compatibleModAuthors(identifier, sm.Identifier) {
+				if sm.URL == "" {
+					sm.URL = siteModPage + sm.Slug
+				}
+				return sm, true
+			}
+		}
+	}
+	return config.SiteMod{}, false
 }
 
 // sitePageFor returns the railroadermods.com slug and mod page URL for a mod if it

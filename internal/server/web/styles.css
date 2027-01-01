@@ -455,6 +455,25 @@ code {
   color: #ffd07a;
   text-decoration: none;
 }
+.nexus-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: rgba(77, 163, 255, 0.12);
+  border: 1px solid rgba(77, 163, 255, 0.28);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--blue);
+  text-decoration: none;
+}
+.nexus-chip:hover {
+  background: rgba(77, 163, 255, 0.22);
+  border-color: var(--blue);
+  color: #96cbff;
+  text-decoration: none;
+}
 .mod-error-line {
   margin-top: 5px;
   font-size: 11.5px;

@@ -164,4 +164,55 @@ func TestSitePageForLookup(t *testing.T) {
 	if slug != "" || pageURL != "" {
 		t.Fatalf("unlisted mod should return empty, got (%q, %q)", slug, pageURL)
 	}
+
+	// siteMatchMod matches by identifier, folder/slug, or exact title, and guards against author mismatches.
+	if sm, ok := siteMatchMod("jamesplotts/cruisin", "Cruisin", "Cruisin"); !ok || sm.Slug != "cruisin" {
+		t.Fatalf("siteMatchMod by folder/title failed: ok=%v sm=%+v", ok, sm)
+	}
+	if sm, ok := siteMatchMod("", "Cruisin", ""); !ok || sm.Slug != "cruisin" {
+		t.Fatalf("siteMatchMod by folder slug failed: ok=%v sm=%+v", ok, sm)
+	}
+	if sm, ok := siteMatchMod("differentauthor/cruisin", "Cruisin", "Cruisin"); ok {
+		t.Fatalf("siteMatchMod should reject conflicting author prefix, got %+v", sm)
+	}
+}
+
+func TestRepoMapLookupAndNexusValidation(t *testing.T) {
+	if !isNexusPageURL("https://www.nexusmods.com/railroader/mods/1967") {
+		t.Fatal("valid nexus URL rejected")
+	}
+	if isNexusPageURL("https://evil.example.com/nexusmods.com/railroader/mods/1") || isNexusPageURL("javascript:alert(1)") {
+		t.Fatal("non-nexus URL should be rejected")
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[
+			{"identifier":"chilly/east-whitter-sawmill","folders":["EastSawmill"],"noRepo":true,"nexusUrl":"https://www.nexusmods.com/railroader/mods/1967"},
+			{"identifier":"qbanrambo/goto","repo":"https://github.com/paladin2005/qbanrambo-railroader-mods","assetFilter":"*goto*.zip","nexusUrl":"https://www.nexusmods.com/railroader/mods/1887"}
+		]`))
+	}))
+	defer srv.Close()
+
+	prev := siteRepoMapURL
+	siteRepoMapURL = srv.URL
+	defer func() { siteRepoMapURL = prev }()
+
+	if err := fetchRepoMap(context.Background()); err != nil {
+		t.Fatalf("fetchRepoMap failed: %v", err)
+	}
+
+	e, ok := repoMapMatch("chilly/east-whitter-sawmill", "")
+	if !ok || !e.NoRepo || e.NexusURL != "https://www.nexusmods.com/railroader/mods/1967" {
+		t.Fatalf("unexpected entry for noRepo mod: ok=%v %+v", ok, e)
+	}
+	// Folder fallback works when identifier isn't supplied.
+	if e2, ok := repoMapMatch("", "eastsawmill"); !ok || !e2.NoRepo {
+		t.Fatalf("folder fallback failed: ok=%v %+v", ok, e2)
+	}
+	// Repo + assetFilter match.
+	e3, ok := repoMapMatch("qbanrambo/goto", "")
+	if !ok || e3.Repo == "" || e3.AssetFilter != "*goto*.zip" {
+		t.Fatalf("unexpected entry for repo mod: ok=%v %+v", ok, e3)
+	}
 }
