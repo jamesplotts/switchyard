@@ -436,6 +436,8 @@
       let primaryBtn = '';
       if (prog) {
         primaryBtn = `<button class="btn btn-secondary btn-sm" disabled>Working...</button>`;
+      } else if (isLocal && !m.installedVersion) {
+        primaryBtn = `<button class="btn btn-danger btn-sm" data-act="remove" data-id="${esc(m.id)}" title="Remove this uninstalled mod from Switchyard">✕ Remove</button>`;
       } else if (isLocal) {
         primaryBtn = `<button class="btn btn-secondary btn-sm" data-act="details" data-id="${esc(m.id)}">+ Link Repo</button>`;
       } else if (!m.installedVersion) {
@@ -499,7 +501,31 @@
     }).join('');
   }
 
+  function renderUnmanagedBanner() {
+    const box = $('#unmanaged-banner');
+    if (!box) return;
+    const unmanaged = (state.detected || []).filter((m) => !m.managedBy);
+    if (!unmanaged.length) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+    const names = unmanaged.slice(0, 5).map((m) => (m.info && m.info.name) || m.folderName);
+    const extra = unmanaged.length > 5 ? ` and ${unmanaged.length - 5} more` : '';
+    box.innerHTML = `
+      <div class="unmanaged-banner-info">
+        <strong>${unmanaged.length} unmanaged mod${unmanaged.length === 1 ? '' : 's'} found in Railroader/Mods</strong>
+        <div class="unmanaged-banner-names">${esc(names.join(', '))}${esc(extra)}</div>
+      </div>
+      <div class="unmanaged-banner-actions">
+        <button class="btn btn-secondary btn-sm" id="btn-unmanaged-open">Manage in Mods Folder</button>
+        <button class="btn btn-primary btn-sm" id="btn-unmanaged-import-all">+ Import All</button>
+      </div>`;
+    box.classList.remove('hidden');
+  }
+
   function renderDetected() {
+    renderUnmanagedBanner();
     const tbody = $('#detected-tbody');
     const empty = $('#detected-empty');
     if (!state.detected.length) {
@@ -508,27 +534,41 @@
       return;
     }
     empty.classList.add('hidden');
-    tbody.innerHTML = state.detected.map((m) => {
+    // Put unmanaged folders first so mods copied manually into Railroader/Mods are never buried.
+    const sorted = [...state.detected].sort((a, b) => {
+      const aUn = !a.managedBy ? 0 : 1;
+      const bUn = !b.managedBy ? 0 : 1;
+      if (aUn !== bUn) return aUn - bUn;
+      const aName = ((a.info && a.info.name) || a.folderName || '').toLowerCase();
+      const bName = ((b.info && b.info.name) || b.folderName || '').toLowerCase();
+      return aName.localeCompare(bName);
+    });
+    tbody.innerHTML = sorted.map((m) => {
       const info = m.info || {};
       const status = m.managedBy
         ? `<span class="tag tag-ok">Managed by Switchyard</span>`
-        : `<span class="muted small">Unmanaged</span>`;
+        : `<span class="tag tag-dll">Unmanaged</span>`;
 
       let action = '';
       if (m.managedBy) {
         action = `<button class="btn btn-subtle btn-sm" data-detected-open="${esc(m.managedBy)}">View in Mods</button>`;
       } else if (m.canRegisterRepo && m.detectedRepoUrl) {
-        action = `<button class="btn btn-primary btn-sm" data-register-url="${esc(m.detectedRepoUrl)}">+ Track Git Repo</button>`;
+        action = `
+          <div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;">
+            <button class="btn btn-primary btn-sm" data-register-url="${esc(m.detectedRepoUrl)}">+ Track Git Repo</button>
+            <button class="btn btn-danger btn-sm" data-delete-detected="${esc(m.folderName)}" title="Delete this folder from Railroader/Mods">✕ Delete</button>
+          </div>`;
       } else {
         action = `
-          <div style="display:flex;gap:6px;justify-content:flex-end;">
+          <div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;">
             <button class="btn btn-secondary btn-sm" data-import-local="${esc(m.folderName)}">+ Import Local</button>
             <button class="btn btn-subtle btn-sm" data-manual-add="${esc(info.name || m.folderName)}">+ Link Repo...</button>
+            <button class="btn btn-danger btn-sm" data-delete-detected="${esc(m.folderName)}" title="Delete this folder from Railroader/Mods">✕ Delete</button>
           </div>`;
       }
 
       return `
-        <tr>
+        <tr class="${m.managedBy ? '' : 'row-update'}">
           <td>
             <div class="mod-name">${esc(info.name || m.folderName)}</div>
             <div class="small muted mono">Mods/${esc(m.folderName)}</div>
@@ -716,11 +756,15 @@
     const rateBtn = m.siteUrl
       ? `<a class="btn btn-secondary btn-sm" href="${esc(m.siteUrl)}#ratings" target="_blank" rel="noopener" title="Rate this mod on railroadermods.com">★ Rate Mod</a>`
       : '';
+    const quickRemoveBtn = !m.installedVersion
+      ? `<button class="btn btn-danger btn-sm" data-remove-mod="${esc(m.id)}" data-delete-files="false">✕ Remove from Switchyard</button>`
+      : '';
     const topActionRow = isLocal
       ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
            <button class="btn btn-secondary btn-sm" data-find-dep="${esc(m.identifier || m.displayName)}">⌕ Find on GitHub</button>
            ${rateBtn}
            ${m.installPath ? `<button class="btn btn-subtle btn-sm" data-open-path="${esc(m.installPath)}">📂 Open Folder</button>` : ''}
+           ${quickRemoveBtn}
          </div>`
       : `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
            <button class="btn btn-primary btn-sm" data-act="install" data-id="${esc(m.id)}">${m.hasUpdate ? '⬆ Update to ' + esc(m.latestVersion) : m.installedVersion ? '↻ Reinstall Latest' : '⬇ Install ' + esc(m.latestVersion || '')}</button>
@@ -728,6 +772,7 @@
            ${m.latestReleaseUrl ? `<a class="btn btn-secondary btn-sm" href="${esc(m.latestReleaseUrl)}" target="_blank" rel="noopener">↗ Release Page</a>` : ''}
            ${rateBtn}
            ${m.installPath ? `<button class="btn btn-subtle btn-sm" data-open-path="${esc(m.installPath)}">📂 Open Folder</button>` : ''}
+           ${quickRemoveBtn}
          </div>`;
 
     const linkRepoSection = isLocal
@@ -767,6 +812,7 @@
       ${optSection}
       ${revSection}
 
+      ${isLocal ? '' : `
       <div class="drawer-section">
         <h3>Latest Release Notes</h3>
         <div class="notes-box">${renderMarkdown(m.latestNotes)}</div>
@@ -815,7 +861,7 @@
             <button type="submit" class="btn btn-secondary btn-sm">Save &amp; Re-check</button>
           </div>
         </form>
-      </div>
+      </div>`}
 
       <div class="drawer-section">
         <h3>Backups &amp; Rollback</h3>
@@ -825,9 +871,14 @@
       <div class="drawer-section">
         <h3>Uninstall / Remove</h3>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          ${m.installedVersion ? `<button class="btn btn-subtle btn-sm" data-uninstall-mod="${esc(m.id)}">Uninstall Mod Files</button>` : ''}
-          <button class="btn btn-danger btn-sm" data-remove-mod="${esc(m.id)}" data-delete-files="false">Unregister Repo (Keep Files)</button>
-          ${m.installedVersion ? `<button class="btn btn-danger btn-sm" data-remove-mod="${esc(m.id)}" data-delete-files="true">Remove Repo &amp; Delete Files</button>` : ''}
+          ${!m.installedVersion
+            ? `<button class="btn btn-danger btn-sm" data-remove-mod="${esc(m.id)}" data-delete-files="false">Remove from Switchyard</button>`
+            : isLocal
+              ? `<button class="btn btn-danger btn-sm" data-remove-mod="${esc(m.id)}" data-delete-files="true">Remove &amp; Delete Files</button>
+                 <button class="btn btn-subtle btn-sm" data-remove-mod="${esc(m.id)}" data-delete-files="false">Remove from Switchyard (Keep Files)</button>`
+              : `<button class="btn btn-subtle btn-sm" data-uninstall-mod="${esc(m.id)}">Uninstall Mod Files</button>
+                 <button class="btn btn-danger btn-sm" data-remove-mod="${esc(m.id)}" data-delete-files="false">Unregister Repo (Keep Files)</button>
+                 <button class="btn btn-danger btn-sm" data-remove-mod="${esc(m.id)}" data-delete-files="true">Remove Repo &amp; Delete Files</button>`}
         </div>
       </div>`;
   }
@@ -1473,6 +1524,16 @@
         await refreshMods();
         loadDetected();
         toast(`Disabled ${res.displayName}`, 'info');
+      } else if (act === 'remove') {
+        const name = mod ? mod.displayName : 'this mod';
+        if (!confirm(`Remove "${name}" from Switchyard?`)) {
+          return;
+        }
+        await api(`/api/mods/${encodeURIComponent(id)}?deleteFiles=false`, { method: 'DELETE' });
+        if (state.drawerModId === id) closeDrawer();
+        await refreshMods();
+        loadDetected();
+        toast(`Removed ${name} from Switchyard.`, 'info');
       }
     } catch (err) {
       toast(err.message, 'error');
@@ -2154,12 +2215,23 @@
     if (remBtn) {
       const delFiles = remBtn.dataset.deleteFiles === 'true';
       const mod = state.mods.find((x) => x.id === remBtn.dataset.removeMod);
-      let msg = delFiles
-        ? 'Remove this Git repo source AND delete its installed mod files from disk?'
-        : 'Remove this Git repo source from Switchyard? (Installed files in Railroader/Mods will remain.)';
+      const isLocal = mod && mod.resolvedProvider === 'local';
+      const name = mod ? mod.displayName : 'this mod';
+      let msg;
+      if (!mod || !mod.installedVersion) {
+        msg = `Remove "${name}" from Switchyard?`;
+      } else if (isLocal) {
+        msg = delFiles
+          ? `Remove "${name}" from Switchyard AND delete its installed files from disk?`
+          : `Remove "${name}" from Switchyard? (Its files in Railroader/Mods will remain.)`;
+      } else {
+        msg = delFiles
+          ? 'Remove this Git repo source AND delete its installed mod files from disk?'
+          : 'Remove this Git repo source from Switchyard? (Installed files in Railroader/Mods will remain.)';
+      }
       if (delFiles && mod && mod.requiredBy && mod.requiredBy.length > 0) {
         const deps = mod.requiredBy.map((r) => r.modName).join('\n• ');
-        msg = `Warning: ${mod.displayName} is required by:\n\n• ${deps}\n\nRemove repo AND delete its installed files anyway?`;
+        msg = `Warning: ${mod.displayName} is required by:\n\n• ${deps}\n\nRemove and delete its installed files anyway?`;
       }
       if (!confirm(msg)) return;
       try {
@@ -2167,7 +2239,7 @@
         closeDrawer();
         await refreshMods();
         loadDetected();
-        toast('Removed repository source.', 'info');
+        toast(`Removed ${name} from Switchyard.`, 'info');
       } catch (err) { toast(err.message, 'error'); }
     }
   });
@@ -2216,6 +2288,21 @@
     }
   });
 
+  // Unmanaged folders banner on the Mods view
+  $('#unmanaged-banner').addEventListener('click', async (e) => {
+    if (e.target.closest('#btn-unmanaged-open')) {
+      switchView('detected');
+      loadDetected();
+      return;
+    }
+    const impBtn = e.target.closest('#btn-unmanaged-import-all');
+    if (impBtn) {
+      impBtn.disabled = true;
+      impBtn.textContent = 'Importing...';
+      await importFromModsFolder(true);
+    }
+  });
+
   // Detected Mods Folder interactions
   $('#btn-rescan-detected').addEventListener('click', loadDetected);
   $('#btn-detected-open').addEventListener('click', () => openModsFolder());
@@ -2238,6 +2325,28 @@
   });
 
   $('#detected-tbody').addEventListener('click', async (e) => {
+    const delBtn = e.target.closest('[data-delete-detected]');
+    if (delBtn) {
+      const folder = delBtn.dataset.deleteDetected;
+      const item = (state.detected || []).find((x) => x.folderName === folder);
+      const label = (item && item.info && item.info.name) ? `${item.info.name} (Mods/${folder})` : `Mods/${folder}`;
+      if (!confirm(`Delete "${label}" from your Railroader Mods folder?\n\nThis permanently deletes the folder from disk. Make sure Railroader is closed if it is a DLL mod.`)) {
+        return;
+      }
+      delBtn.disabled = true;
+      try {
+        const res = await api(`/api/detected/${encodeURIComponent(folder)}`, { method: 'DELETE' });
+        state.detected = res.detected || [];
+        $('#nav-detected-count').textContent = String(state.detected.length);
+        renderDetected();
+        renderLinkBlurb();
+        toast(`Deleted Mods/${folder}.`, 'info');
+      } catch (err) {
+        toast(err.message, 'error');
+        delBtn.disabled = false;
+      }
+      return;
+    }
     const impLocalBtn = e.target.closest('[data-import-local]');
     if (impLocalBtn) {
       impLocalBtn.disabled = true;

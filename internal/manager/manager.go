@@ -1369,6 +1369,51 @@ func (m *Manager) ScanInstalledMods() ([]DetectedModView, error) {
 	return out, nil
 }
 
+// DeleteDetectedFolder permanently deletes an unmanaged mod folder directly inside
+// Railroader/Mods. Managed folders must be removed via RemoveSource instead.
+func (m *Manager) DeleteDetectedFolder(folderName string) error {
+	clean := strings.TrimSpace(folderName)
+	if clean == "" || clean == "." || clean == ".." || strings.ContainsAny(clean, `/\`) || filepath.Base(clean) != clean {
+		return fmt.Errorf("invalid mod folder name %q", folderName)
+	}
+	st := m.store.Snapshot()
+	modsDir := strings.TrimSpace(st.Settings.ModsDir)
+	if modsDir == "" {
+		return fmt.Errorf("Railroader Mods directory is not configured")
+	}
+	detected, err := m.ScanInstalledMods()
+	if err != nil {
+		return err
+	}
+	var target *DetectedModView
+	for i := range detected {
+		if detected[i].FolderName == clean {
+			target = &detected[i]
+			break
+		}
+	}
+	if target == nil {
+		return fmt.Errorf("mod folder %q not found in Railroader/Mods", clean)
+	}
+	if target.ManagedBy != "" {
+		return fmt.Errorf("mod folder %q is managed by Switchyard; remove it from the Mods list instead", clean)
+	}
+	fullPath := filepath.Join(modsDir, clean)
+	if filepath.Dir(filepath.Clean(fullPath)) != filepath.Clean(modsDir) {
+		return fmt.Errorf("invalid mod folder path %q", clean)
+	}
+	if err := os.RemoveAll(fullPath); err != nil {
+		return fmt.Errorf("delete folder %s: %w", clean, err)
+	}
+	name := target.Info.Name
+	if name == "" {
+		name = clean
+	}
+	m.logEvent("info", "", fmt.Sprintf("Deleted unmanaged mod folder %s (Mods/%s)", name, clean))
+	m.notifyChanged("")
+	return nil
+}
+
 // ImportDetectedResult summarizes scanning Railroader's Mods folder and importing mods into Switchyard.
 type ImportDetectedResult struct {
 	ImportedGit   int      `json:"importedGit"`

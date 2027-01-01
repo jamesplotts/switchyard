@@ -125,6 +125,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/mods/{id}/rollback", s.handleRollbackMod)
 	s.mux.HandleFunc("GET /api/detected", s.handleDetected)
 	s.mux.HandleFunc("POST /api/detected/import", s.handleImportDetected)
+	s.mux.HandleFunc("DELETE /api/detected/{folder}", s.handleDeleteDetected)
 	s.mux.HandleFunc("GET /api/discover/github", s.handleDiscoverGitHub)
 	s.mux.HandleFunc("GET /api/discover/dependency", s.handleDiscoverDependency)
 	s.mux.HandleFunc("GET /api/pack/export", s.handleExportPack)
@@ -458,6 +459,19 @@ func (s *Server) handleImportDetected(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"result":   res,
 		"mods":     s.mgr.ListModViews(),
+		"detected": detected,
+	})
+}
+
+func (s *Server) handleDeleteDetected(w http.ResponseWriter, r *http.Request) {
+	folder := r.PathValue("folder")
+	if err := s.mgr.DeleteDetectedFolder(folder); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	detected, _ := s.mgr.ScanInstalledMods()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"modsDir":  s.mgr.Store().Settings().ModsDir,
 		"detected": detected,
 	})
 }

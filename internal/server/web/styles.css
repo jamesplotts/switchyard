@@ -979,6 +979,23 @@ code {
 .watch-pending-actions { display: flex; gap: 6px; align-items: center; }
 .watch-pending-note { color: var(--amber); font-size: 12px; margin-top: 4px; }
 
+.unmanaged-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 0 16px;
+  padding: 11px 16px;
+  border: 1px solid rgba(227, 168, 74, 0.35);
+  border-left: 3px solid var(--amber);
+  border-radius: 10px;
+  background: rgba(227, 168, 74, 0.08);
+}
+.unmanaged-banner-info { flex: 1 1 280px; min-width: 0; font-size: 13px; }
+.unmanaged-banner-names { color: var(--text-dim); font-size: 12px; margin-top: 2px; }
+.unmanaged-banner-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
 /* Switchyard Link companion mod */
 .link-card {
   display: flex;
