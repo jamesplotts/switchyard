@@ -104,8 +104,11 @@ func (m *Manager) QueueNewMod(ctx context.Context, slug string, queue, relaunch 
 			mod = &fresh[i]
 		}
 	}
-	if mod == nil || mod.Repo == "" {
+	if mod == nil {
 		return fmt.Errorf("%q isn't in the new-mods list", slug)
+	}
+	if strings.TrimSpace(mod.Repo) == "" {
+		return fmt.Errorf("%s has no linked Git repository; view it on railroadermods.com to download", mod.Title)
 	}
 	reg, ok := m.findRegistered(*mod)
 	if !ok && queue {

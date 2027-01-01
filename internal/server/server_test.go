@@ -272,4 +272,27 @@ func TestGameOpenModAndSiteLookup(t *testing.T) {
 	if detail.Title != "Brakeman" || detail.Tagline != "Brakeman on the radio while switching." || detail.URL != "https://railroadermods.com/mod/brakeman" || !detail.IsNew {
 		t.Fatalf("unexpected site mod detail: %+v", detail)
 	}
+
+	// Upload-only site mod (empty repo) returns a clear error if queued via /api/game/queue-new.
+	if err := store.SetSiteCatalog(
+		[]string{"brakeman", "upload-only"},
+		[]config.SiteMod{{
+			Slug:  "upload-only",
+			Title: "Upload Only Mod",
+			URL:   "https://railroadermods.com/mod/upload-only",
+		}},
+		"2026-12-31T12:00:00Z",
+	); err != nil {
+		t.Fatal(err)
+	}
+	req = newLocalReq("POST", "/api/game/queue-new", []byte(`{"slug":"upload-only","queue":true}`))
+	req.Header.Set("X-Switchyard-Request", "1")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("queue-new upload-only status = %d, want 400", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "no linked Git repository") {
+		t.Fatalf("queue-new upload-only body = %s, want clear repo error", rec.Body.String())
+	}
 }
